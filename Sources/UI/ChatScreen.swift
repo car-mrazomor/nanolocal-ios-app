@@ -1,0 +1,1121 @@
+import PhotosUI
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+/// The one chat: the bar (new chat, the model, settings), the welcome or the messages, the engine's status line,
+/// an attached document, and the box you type or talk in. Everything is drawn in nanocode's design, in the theme
+/// you picked; what it does is the app this one is based on (the model runs on this iPhone, nothing goes out).
+struct ChatScreen: View {
+    @Environment(ThemeStore.self) private var theme
+    @StateObject var chat = ChatSession()
+    @StateObject var voice = VoiceChat()
+    @ObservedObject var downloads = ModelDownloadCenter.shared
+    @ObservedObject var ggufDownloads = GGUFDownloads.shared
+    @State private var input = ""
+    @State private var window: LocalWindow?
+    @State private var menu: MenuRequest?
+    @State private var downloadFamily: ModelFamily?
+    @State private var showModels = false
+    @State private var devRepo: String?
+    @State private var showAcknowledgements = false
+    @State private var showCheck = false
+    @State private var showFileImporter = false
+    @State private var showPhotos = false
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var readingDocument = false
+    @State private var notes = NotesHost()
+    @State private var sideOpen = false
+    @State private var modelMenu = false
+    @State private var devActed = false
+    @AppStorage(ToolLook.key) private var toolLook = "nanocode"
+    private var compactTools: Bool { toolLook == "compact" }
+    @State private var focused = false
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            SideDrawer(open: $sideOpen, enabled: !notes.open && notes.noteDraft == nil && window == nil && menu == nil && !modelMenu) {
+                LocalSidebar(chat: chat, open: $sideOpen, window: $window, menu: $menu,
+                             newChat: { chat.newChat(); input = "" })
+            } main: {
+                chatColumn
+            }
+            .onChange(of: sideOpen) { _, open in if open { focused = false } }
+            if notes.open {
+                NotesPane().environment(\.uiFont, true).tracking(-0.2).transition(.opacity).zIndex(4)
+            }
+            if let d = notes.noteDraft {
+                NoteWindow(draft: d).environment(\.uiFont, true).tracking(-0.2).id(ObjectIdentifier(d)).transition(.opacity).zIndex(4.5)
+            }
+            // toasts (nanocode's), over everything at the top
+            VStack(spacing: 8) {
+                ForEach(notes.toasts) { ToastView(toast: $0).transition(.move(edge: .top).combined(with: .opacity)) }
+            }
+            .frame(maxWidth: .infinity).padding(.top, 6).zIndex(10).allowsHitTesting(false)
+            if modelMenu {
+                ModelMenu(chat: chat, close: { withAnimation(.easeOut(duration: 0.12)) { modelMenu = false } },
+                          models: { showModels = true }, search: { devRepo = "" })
+                    .transition(.opacity).zIndex(4.8)
+            }
+            if let w = window {
+                LocalWindowHost(window: w, close: { withAnimation(.easeOut(duration: 0.2)) { window = nil } }) {
+                    switch w {
+                    case .theme: ThemeWindow()
+                    case .chats: ChatsList(chat: chat, close: { withAnimation(.easeOut(duration: 0.2)) { window = nil } })
+                    case .appIcon: ScrollView { LocalIconPicker().padding(2) }.frame(maxHeight: 520)
+                    case .settings:
+                        LocalSettings(chat: chat, voice: voice, open: { next in
+                            withAnimation(.easeOut(duration: 0.2)) { window = nil }
+                            switch next {
+                            case .theme: withAnimation(.easeOut(duration: 0.2)) { window = .theme }
+                            case .appIcon: withAnimation(.easeOut(duration: 0.2)) { window = .appIcon }
+                            case .models: showModels = true
+                            case .acknowledgements: showAcknowledgements = true
+                            case .check: showCheck = true; chat.greedyCheck()
+                            case .lastCheck: showCheck = true
+                            }
+                        })
+                    }
+                }
+                .transition(.opacity)
+                .zIndex(5)
+            }
+        }
+        // swipe from the left edge: the sidebar
+        .environment(notes)
+        .onAppear {
+            // a note sent to the chat goes with the next message, as a document
+            notes.attach = { name, text in
+                chat.attachments.append(ChatAttachment(kind: .file, name: name, doc: AttachedDocument(name: name, isPDF: false, pages: [text])))
+            }
+            notes.notes.checkReminders()
+            notes.notes.scheduleReminders()
+        }
+        // reminders, while the app is open: every 30 s, as nanocode's page checks them
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                notes.notes.checkReminders()
+            }
+        }
+        .menuHost($menu)
+        .sheet(isPresented: $showCheck) { CheckSheet(chat: chat).environment(theme) }
+        .sheet(item: $downloadFamily) { family in ModelDownloadSheet(family: family, chat: chat, downloads: downloads) }
+        .sheet(isPresented: $showModels) { ModelsSheet(chat: chat, downloads: downloads) }
+        .sheet(isPresented: $showAcknowledgements) { AcknowledgementsView(downloads: downloads) }
+        // Hugging Face: the search (from the model menu), or one repo
+        .sheet(item: Binding(get: { devRepo.map { DevRepo(id: $0) } }, set: { devRepo = $0?.id })) { r in
+            NavigationStack {
+                if r.id.isEmpty { HFSearchView(chat: chat, done: { devRepo = nil }) } else { HFRepoView(repo: r.id, chat: chat, done: { devRepo = nil }) }
+            }
+        }
+        // Attach (nanocode's): Photos, Files (several at once), or a picture on the clipboard
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            attachFiles(result)
+        }
+        .photosPicker(isPresented: $showPhotos, selection: $photos, maxSelectionCount: 10,
+                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+        .onChange(of: photos) { _, items in
+            guard !items.isEmpty else { return }
+            photos = []
+            readingDocument = true
+            Task {
+                for it in items {
+                    let a: ChatAttachment?
+                    if it.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                        guard let movie = try? await it.loadTransferable(type: PickedMovie.self) else {
+                            notes.toast("Couldn't load that video", .error); continue
+                        }
+                        a = await Task.detached(priority: .userInitiated) {
+                            defer { try? FileManager.default.removeItem(at: movie.url.deletingLastPathComponent()) }
+                            return ChatAttachment.video(movie.url, name: nil)
+                        }.value
+                    } else {
+                        guard let d = try? await it.loadTransferable(type: Data.self) else {
+                            notes.toast("Couldn't load that picture", .error); continue
+                        }
+                        a = await Task.detached(priority: .userInitiated) { ChatAttachment.picture(d, name: nil) }.value
+                    }
+                    if let a { withAnimation(.easeOut(duration: 0.2)) { chat.attachments.append(a) } }
+                }
+                readingDocument = false
+            }
+        }
+        .onChange(of: downloads.changes) { _, _ in modelsChanged() }
+        .onChange(of: ggufDownloads.changes) { _, _ in chat.refreshModels() }
+        .onAppear {
+            voice.attach(chat)
+            chat.load()
+            #if DEBUG
+            let v = ProcessInfo.processInfo.environment["NANOCODE_DEV_OPEN"] ?? ""
+            switch v {
+            case "settings": window = .settings
+            case "theme": window = .theme
+            case "models": showModels = true
+            case "chats": window = .chats
+            case "side": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { setSide(true) }
+            case "attach":
+                chat.attachments.append(.paste((1...40).map { "line \($0) of a long paste" }.joined(separator: "\n")))
+                chat.attachments.append(ChatAttachment(kind: .file, name: "notes.md", doc: AttachedDocument(name: "notes.md", isPDF: false, pages: ["# Notes\nSome text"])))
+                let img = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 300)).image { ctx in
+                    UIColor.white.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 600, height: 300))
+                    ("Hello from a picture\nTotal: 42 EUR" as NSString).draw(at: CGPoint(x: 40, y: 80), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 44), .foregroundColor: UIColor.black])
+                }
+                if let d = img.pngData(), let a = ChatAttachment.picture(d, name: "receipt.png") { chat.attachments.append(a) }
+                if let v = ProcessInfo.processInfo.environment["NANOCODE_DEV_VIDEO"],
+                   let a = ChatAttachment.video(URL(fileURLWithPath: v), name: "clip.mp4") { chat.attachments.append(a) }
+            case "modelmenu": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { openModels(at: CGRect(x: 100, y: 60, width: 200, height: 30)) }
+            case "appicon": window = .appIcon
+            case let v where v.hasPrefix("repo:"): devRepo = String(v.dropFirst(5))
+            case "hf": devRepo = ""
+            case "lastchat": if let c = ChatStore.shared.chats.first { chat.open(c) }
+            case let v where v.hasPrefix("chat:"):
+                if let c = ChatStore.shared.chats.first(where: { $0.title.hasPrefix(v.dropFirst(5)) }) { chat.open(c) }
+            case "notes", "note":
+                let store = notes.notes
+                if store.list.isEmpty {
+                    var a = Note(); a.title = "Shopping"; a.content = "- [ ] milk\n- [x] bread\n- [ ] coffee"; a.color = "yellow"; a.pinned = true
+                    var b = Note(); b.title = "Call the dentist"; b.content = "Ask about Thursday."; b.dueDate = isoLocal(Date().addingTimeInterval(3 * 3600))
+                    var c = Note(); c.title = "App ideas"; c.content = "**Local** notes, like nanocode's.\n\nThe reply glows when it lands."; c.color = "blue"
+                    for n in [c, b, a] { store.replace(n) }
+                }
+                notes.openPane()
+                if v == "note", let first = store.list.first { notes.openNote(first) }
+            default: break
+            }
+            #endif
+        }
+        .onChange(of: voice.transcript) { _, heard in input = heard }
+        #if DEBUG
+        .onChange(of: chat.phase) { _, phase in
+            // NANOCODE_DEV_SEND="question": ask it once the model is ready (screenshots)
+            if phase == .ready, chat.messages.isEmpty, let q = ProcessInfo.processInfo.environment["NANOCODE_DEV_SEND"] { chat.send(q) }
+            // NANOCODE_DEV_ACTION=regen|shorten|edit|delete|fork: once, on the first reply (the message buttons)
+            else if phase == .ready, !devActed, let a = ProcessInfo.processInfo.environment["NANOCODE_DEV_ACTION"],
+                    let reply = chat.messages.last(where: { $0.role == .assistant }), let q = chat.messages.first(where: { $0.role == .user }) {
+                devActed = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    switch a {
+                    case "regen": chat.regenerate(reply.id)
+                    case "shorten": chat.askAbout(ReplyAction.shortenPrompt)
+                    case "edit": chat.resend(q.id, text: "an edited question")
+                    case "delete": chat.deleteMessage(reply.id)
+                    case "fork": chat.fork(reply.id)
+                    default: break
+                    }
+                }
+            }
+        }
+        #endif
+    }
+
+    /// The chat: the top bar, the messages (or the welcome), the status line and the composer.
+    private var chatColumn: some View {
+        VStack(spacing: 0) {
+            topBar
+            GeometryReader { geo in
+                // .msg.user/.msg.ai: max-width min(92%, --b-max) of the chat, which keeps 12px on the right
+                let maxW = (geo.size.width - 12) * min(0.92, theme.bubbles.max / 100)
+                if chat.messages.isEmpty {
+                    ScrollView { Welcome(chat: chat, downloads: downloads, download: { downloadFamily = $0 }, models: { showModels = true }, send: { chat.send($0) })
+                        .frame(minHeight: geo.size.height) }
+                        .scrollDismissesKeyboard(.interactively)
+                } else {
+                    messages(maxW)
+                        .environment(\.openAttachment) { url in MediaGallery.show(galleryItems, at: url) }
+                }
+            }
+            StatusLine(chat: chat)
+            LocalComposer(chat: chat, voice: voice, input: $input, focused: $focused, readingDocument: readingDocument,
+                          photos: { showPhotos = true }, files: { showFileImporter = true },
+                          pasteImage: pasteImage, send: send, toast: { notes.toast($0) })
+                .padding(.horizontal, 12)
+        }
+    }
+
+    private func setSide(_ open: Bool) {
+        withAnimation(SideDrawer<EmptyView, EmptyView>.spring()) { sideOpen = open }
+    }
+
+    // #top: new chat, the model (·the engine, offline), settings. As nanocode's: icons in --hamburger, text centered.
+    private var topBar: some View {
+        let p = theme.palette
+        let busy = chat.phase == .generating || chat.phase == .loading
+        return ZStack {
+            HStack(spacing: 0) {
+                // ☰: the sidebar (the chats, Notes, Settings…), as nanocode's
+                Button { setSide(true) } label: {
+                    Icon("menu", size: 18, color: p.hamburger.color).frame(width: 40, height: 36)
+                        .overlay(alignment: .topTrailing) { if notes.notes.fired { FiredDot().offset(x: -6, y: 7) } }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Menu")
+                Spacer()
+                Button { chat.newChat(); input = "" } label: { Icon("plus", size: 18, color: p.hamburger.color).frame(width: 40, height: 36) }
+                    .buttonStyle(.plain)
+                    .opacity(chat.messages.isEmpty ? 0 : 1)
+                    .disabled(chat.phase != .ready || chat.messages.isEmpty)
+            }
+            GeometryReader { g in
+                Button { openModels(at: g.frame(in: .global)) } label: {
+                    HStack(spacing: 4) {
+                        Text(chat.modelName).lineLimit(1).opacity(chat.hasModel ? 1 : 0.6)
+                        Icon("down", size: 12, color: p.fg.alpha(0.7).color, strokeWidth: 2.5).frame(width: 18, height: 22)
+                    }
+                    .font(theme.rem(0.75)).foregroundStyle(p.fg.alpha(0.7).color)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+            }
+            .padding(.horizontal, 48)
+        }
+        .frame(height: 40)
+    }
+
+    private func openModels(at r: CGRect) {
+        _ = r
+        withAnimation(.easeOut(duration: 0.12)) { modelMenu = true }
+    }
+
+    /// The chat's rows: each message, and the tool calls between two messages together (nanocode's .thread).
+    enum Row: Identifiable {
+        case message(ChatMessage)
+        case tools([ChatMessage])
+        var id: UUID { switch self { case .message(let m): m.id; case .tools(let t): t[0].id } }
+    }
+
+    private var rows: [Row] {
+        var out: [Row] = []
+        for m in chat.messages {
+            if m.role == .tool {
+                if case .tools(let t) = out.last { out[out.count - 1] = .tools(t + [m]) } else { out.append(.tools([m])) }
+            } else {
+                // a reply with no answer in it (a tool call, only thinking, or empty) draws nothing: it doesn't
+                // split the thread. The thinking is never shown; while it goes on, "Thinking…" is.
+                if m.role == .assistant, ChatSession.visibleText(m.text).isEmpty,
+                   !(chat.phase == .generating && m.id == chat.messages.last?.id) { continue }
+                out.append(.message(m))
+            }
+        }
+        return out
+    }
+
+    private var messageActions: MessageActions {
+        MessageActions(
+            resend: { id, text in chat.resend(id, text: text) },
+            regenerate: { chat.regenerate($0) },
+            delete: { chat.deleteMessage($0) },
+            editReply: { chat.editReply($0, text: $1) },
+            ask: { chat.askAbout($0) },
+            fork: { chat.fork($0) },
+            menu: { menu = $0 },
+            enabled: chat.phase == .ready)
+    }
+
+    private func messages(_ maxW: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView { messageList(maxW) }
+                .scrollDismissesKeyboard(.interactively)
+                // nanocode's #chat mask: messages fade out over the last 14px above the composer, as they scroll under it
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14)
+                    }
+                }
+                .modifier(StickToEnd(proxy: proxy, chat: chat))
+        }
+    }
+
+    private func messageList(_ maxW: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            let actions = messageActions
+            ForEach(rows) { row in
+                switch row {
+                case .tools(let steps):
+                    if compactTools {
+                        ForEach(steps) { msg in
+                            ToolStepRow(icon: msg.icon, text: msg.text, summary: msg.summary, detail: msg.detail, running: msg.running)
+                        }
+                    } else {
+                        ToolThread(steps: steps, maxWidth: maxW)
+                    }
+                case .message(let msg):
+                    MessageRow(id: msg.id, role: msg.role, text: msg.text, sources: msg.sources,
+                               images: msg.images, files: msg.files,
+                               streaming: chat.phase == .generating && msg.id == chat.messages.last?.id,
+                               model: chat.modelShort, typing: chat.typingLabel, maxWidth: maxW, actions: actions)
+                }
+            }
+            Color.clear.frame(height: 16).id("end")
+        }
+        .padding(.top, 6).padding(.trailing, 12)
+    }
+
+    /// A picture on the clipboard (the photo button's long press).
+    private func pasteImage() {
+        guard let d = UIPasteboard.general.image?.pngData() else { notes.toast("No picture to paste"); return }
+        readingDocument = true
+        Task {
+            if let a = await Task.detached(operation: { ChatAttachment.picture(d, name: "pasted image") }).value {
+                withAnimation(.easeOut(duration: 0.2)) { chat.attachments.append(a) }
+            }
+            readingDocument = false
+        }
+    }
+
+    /// Everything sent in this chat that opens (pictures, videos, files), in order: the gallery.
+    private var galleryItems: [MediaGallery.Item] {
+        MediaGallery.items(chat.messages.flatMap { m -> [(url: URL, label: String?)] in
+            m.files.compactMap { f in let e = ChatAttachment.parse(f); return e.url.map { ($0, e.label) } }
+                + m.images.map { (ChatAttachment.url($0), nil) }
+        })
+    }
+
+    private func attachFiles(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result else {
+            if case .failure(let error) = result { notes.toast(error.localizedDescription, .error) }
+            return
+        }
+        readingDocument = true
+        Task {
+            for url in urls {
+                let loaded = await Task.detached(priority: .userInitiated) { Result { try ChatAttachment.file(url) } }.value
+                switch loaded {
+                case .success(let a): withAnimation(.easeOut(duration: 0.2)) { chat.attachments.append(a) }
+                case .failure(let error): notes.toast(error.localizedDescription, .error)
+                }
+            }
+            readingDocument = false
+        }
+    }
+
+    func send() {
+        guard chat.phase == .ready else { return }
+        // Sending while the mic is still listening is a spoken question: the voice layer sends it, so the microphone
+        // is released and the answer is read aloud like any other voice turn.
+        if voice.mode == .listening { voice.micTapped(); return }
+        chat.send(input)
+        input = ""
+    }
+}
+
+// MARK: - Welcome
+
+/// #hero, for a model on this phone: the theme's logo and the name, what runs, and then: loading, what went wrong
+/// (with Retry and Download), or a few things to ask.
+struct Welcome: View {
+    @Environment(ThemeStore.self) private var theme
+    @ObservedObject var chat: ChatSession
+    @ObservedObject var downloads: ModelDownloadCenter
+    let download: (ModelFamily) -> Void
+    let models: () -> Void
+    let send: (String) -> Void
+    @State private var shown = false
+
+    private let starters = [
+        "Explain why the sky is blue in 3 simple sentences.",
+        "Write a clean Swift function to check palindromes.",
+        "Plan a 2-day weekend itinerary in Helsinki.",
+    ]
+
+    var body: some View {
+        let p = theme.palette, brand = p.brand
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Image(uiImage: LocalLook.logo(theme)).resizable().interpolation(.high).scaledToFit().frame(height: 30).padding(.trailing, 8)
+                Text("nanolocal").font(theme.rem(1.8, .bold)).tracking(1.8 * 16 * 0.03)
+                    .foregroundStyle(LinearGradient(colors: [brand.color, brand.mix(p.fg, 0.6).color], startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+            .scaleEffect(shown ? 1 : 0.92, anchor: .leading)
+            .padding(.bottom, 12)
+            Text(chat.hasModel ? chat.modelName + " on this iPhone" : "No model on this iPhone yet")
+                .font(theme.rem(0.85)).foregroundStyle(p.fg.alpha(0.6).color).opacity(0.6)
+                .multilineTextAlignment(.center).frame(maxWidth: 300)
+            (privacyLine(p) + Text(!chat.hasModel ? "" : " · " + chat.modelSubtitle
+                + (chat.gguf == nil ? " · cache " + EngineMemory.formatMB(chat.cacheMB) : " · \(chat.contextLimit / 1024)K context")))
+                .font(theme.rem(0.75)).foregroundStyle(p.fg.alpha(0.5).color).opacity(0.6).multilineTextAlignment(.center)
+                .lineSpacing(3).frame(maxWidth: 440).padding(.top, 14)
+            state(p).padding(.top, 24)
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .offset(y: -30)
+        .opacity(shown ? 1 : 0)
+        .onAppear { withAnimation(.spring(response: 0.55, dampingFraction: 0.7)) { shown = true } }
+    }
+
+    private func privacyLine(_ p: Palette) -> Text {
+        chat.webTools
+            ? Text("Web tools on: ") + Text("it searches when it needs to").foregroundColor(p.mdInlineCode.color)
+            : Text("Offline: ") + Text("nothing leaves the phone").foregroundColor(p.mdInlineCode.color)
+    }
+
+    @ViewBuilder private func state(_ p: Palette) -> some View {
+        if !chat.hasModel && chat.phase != .loading {
+            VStack(spacing: 12) {
+                Text("Download a model to start. Qwen3.5-4B (Q4_K_M, 2.7 GB) is a good first one; any GGUF model from Hugging Face works.")
+                    .font(theme.font(12.5)).foregroundStyle(p.fg.alpha(0.8).color).multilineTextAlignment(.center).lineSpacing(3)
+                Button("Get a model") { models() }.buttonStyle(PrimaryButtonStyle()).fixedSize()
+            }
+            .padding(14)
+            .box(p.panel.color, border: p.border.color, radius: 10)
+            .frame(maxWidth: 440)
+        } else {
+            modelState(p)
+        }
+    }
+
+    @ViewBuilder private func modelState(_ p: Palette) -> some View {
+        switch chat.phase {
+        case .idle, .loading:
+            HStack(spacing: 10) {
+                Whirl(size: 14)
+                Text("Loading \(chat.modelShort)…").font(theme.font(13)).foregroundStyle(p.fg.alpha(0.75).color)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .box(p.panel.color, border: p.border.color, radius: 10)
+        case .failed(let why):
+            VStack(spacing: 12) {
+                Text(why).font(theme.font(12.5)).foregroundStyle(p.fg.alpha(0.85).color).multilineTextAlignment(.center).lineSpacing(3)
+                HStack(spacing: 8) {
+                    Button("Retry") { chat.load() }.buttonStyle(PageButtonStyle(radius: 8, height: 32, fontSize: 13))
+                    Button("Models…") { models() }.buttonStyle(PageButtonStyle(radius: 8, height: 32, fontSize: 13))
+                    if chat.gguf == nil && !chat.availableModels.contains(chat.selectedModel) && downloads.manifest(chat.selectedModel) != nil {
+                        Button(downloads.snapshot(chat.selectedModel).phase == .idle
+                               ? "Download \(chat.selectedModel.shortName)"
+                               : "\(chat.selectedModel.shortName): \(downloads.pickerNote(chat.selectedModel))") { download(chat.selectedModel) }
+                            .buttonStyle(PrimaryButtonStyle())
+                            .fixedSize()
+                    }
+                }
+            }
+            .padding(14)
+            .box(p.colorError.mix(p.panel, 0.08).color, border: p.colorError.alpha(0.35).color, radius: 10)
+            .frame(maxWidth: 440)
+        case .ready:
+            VStack(spacing: 8) {
+                ForEach(starters, id: \.self) { s in
+                    Button { send(s) } label: {
+                        HStack(spacing: 10) {
+                            Text(s).font(theme.font(13)).foregroundStyle(p.fg.alpha(0.85).color).multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Icon("up", size: 12, color: p.red.color, strokeWidth: 2.5).rotationEffect(.degrees(45))
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 11)
+                        .box(p.panel.alpha(0.7).color, border: p.border.color, radius: 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScale())
+                }
+            }
+            .frame(maxWidth: 440)
+        case .generating:
+            EmptyView()
+        }
+    }
+}
+
+// MARK: - Messages
+
+/// One message, from plain values (so it's drawn again whenever its text grows).
+struct MessageRow: View {
+    let id: UUID
+    let role: ChatMessage.Role
+    let text: String
+    var sources: [WebSource] = []
+    var images: [String] = []
+    var files: [String] = []
+    let streaming: Bool
+    let model: String
+    var typing = ChatSession.readingLabel
+    let maxWidth: CGFloat
+    var actions = MessageActions()
+
+    var body: some View {
+        switch role {
+        case .user: LocalUserBubble(id: id, text: text, images: images, files: files, maxWidth: maxWidth, actions: actions)
+        case .assistant:
+            // Only the answer shows: until it starts, "Thinking…" (or what the chat is doing); a tool call shows as
+            // its step. The model's thinking itself is never shown.
+            let answer = ChatSession.visibleText(text)
+            if answer.isEmpty {
+                if streaming { LocalTyping(label: ChatSession.thinkingText(text)?.open == true ? "Thinking" : typing) }
+            } else {
+                LocalAIBubble(id: id, text: text, sources: sources, model: model, streaming: streaming, maxWidth: maxWidth, actions: actions)
+            }
+        case .note: MetaLine(text: text)
+        case .tool: EmptyView()
+        }
+    }
+}
+
+/// .msg.user: the bubble's colors, radius, padding, border and bar from the theme's Bubbles settings; Copy under it.
+struct LocalUserBubble: View {
+    @Environment(ThemeStore.self) private var theme
+    let id: UUID
+    let text: String
+    var images: [String] = []
+    var files: [String] = []
+    let maxWidth: CGFloat
+    var actions = MessageActions()
+    @State private var editing = false
+    @State private var draft = ""
+
+    var body: some View {
+        let p = theme.palette, b = theme.bubbles.user, m = ChatMetrics(theme: theme)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: b.radius, bottomLeadingRadius: b.radius, bottomTrailingRadius: 0, topTrailingRadius: b.radius)
+        VStack(alignment: .trailing, spacing: 0) {
+            if b.name {
+                HStack(spacing: 6) {
+                    Circle().fill(p.fg.alpha(0.4).color).frame(width: 8, height: 8)
+                    Text("You").font(theme.font(m.body * 0.9, .semibold)).foregroundStyle(p.fg.alpha(0.6).color)
+                }
+                .padding(.bottom, 6)
+            }
+            if editing {
+                LocalEditBox(text: $draft, hint: "replies after this are replaced", action: "Send") {
+                    editing = false
+                    actions.resend(id, draft)
+                } cancel: { editing = false }
+            } else {
+                if !text.isEmpty {
+                    Text(text).font(m.bodyFont).foregroundStyle(p.fg.color).lineSpacing(m.body * 0.5).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                }
+                SentAttachments(images: images, files: files)
+                if theme.bubbles.copy { UserFooter(id: id, text: text, actions: actions) { draft = text; editing = true } }
+            }
+        }
+        .padding(.vertical, b.pad).padding(.horizontal, b.pad * 1.2)
+        .background(b.bg ? p.userBubbleBg.color : .clear, in: shape)
+        .overlay { if b.border { shape.strokeBorder(p.bubbleBorder.color) } }
+        .overlay(alignment: .trailing) { if b.bar { Rectangle().fill(p.red.color).frame(width: 3) } }
+        .frame(maxWidth: maxWidth, alignment: .trailing)
+        .fixedSize(horizontal: !editing && text.count < 40 && images.isEmpty && files.isEmpty, vertical: false)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.trailing, 8).padding(.vertical, 8)
+        .contextMenu {
+            Button { UIPasteboard.general.string = text } label: { Label("Copy", systemImage: "doc.on.doc") }
+            if actions.enabled {
+                Button { draft = text; editing = true } label: { Label("Edit", systemImage: "pencil") }
+                Button { actions.resend(id, nil) } label: { Label("Resend", systemImage: "arrow.clockwise") }
+                Button(role: .destructive) { actions.delete(id) } label: { Label("Delete", systemImage: "trash") }
+            }
+        }
+        .transition(.opacity.combined(with: .offset(y: 8)))
+    }
+}
+
+/// .msg.ai: the model's name in --model-name, the reply as Markdown in the theme, Copy under it once it's done.
+struct LocalAIBubble: View {
+    @Environment(ThemeStore.self) private var theme
+    var id = UUID()
+    let text: String
+    var sources: [WebSource] = []
+    let model: String
+    let streaming: Bool
+    let maxWidth: CGFloat
+    var actions = MessageActions()
+    @State private var glow = 0.0
+    @State private var editing = false
+    @State private var draft = ""
+
+    var body: some View {
+        let p = theme.palette, b = theme.bubbles.ai, m = ChatMetrics(theme: theme)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: b.radius, bottomLeadingRadius: 0, bottomTrailingRadius: b.radius, topTrailingRadius: b.radius)
+        VStack(alignment: .leading, spacing: 0) {
+            if b.name {
+                HStack(spacing: 6) {
+                    Icon(def: Icons.provider(for: model) ?? Icons.provider(for: "qwen") ?? Icons.named("cpu"), size: 12, color: p.modelName.color).frame(width: 14, height: 14)
+                    Text(model).font(theme.font(m.body * 0.9, .semibold)).foregroundStyle(p.modelName.color).lineLimit(1)
+                    if streaming { Whirl(size: 11) }
+                }
+                .padding(.bottom, 6)
+            }
+            if editing {
+                LocalEditBox(text: $draft, hint: "the model sees your version from the next message on", action: "Save", tall: true) {
+                    editing = false
+                    actions.editReply(id, draft)
+                } cancel: { editing = false }
+            } else if !answer.isEmpty { MarkdownView(text: answer) }
+            if !sources.isEmpty { SourcesRow(sources: sources).padding(.top, 8) }
+            if !streaming && !editing && theme.bubbles.copy && !answer.isEmpty {
+                ReplyFooter(id: id, answer: answer, actions: actions) { draft = answer; editing = true }
+            }
+        }
+        .padding(.vertical, b.pad).padding(.horizontal, b.pad * 1.2)
+        .background(b.bg ? p.aiBubbleBg.color : .clear, in: shape)
+        .overlay {
+            ZStack {
+                if b.border { shape.strokeBorder(p.bubbleBorder.color) }
+                shape.strokeBorder(p.red.alpha(0.6 * glow).color, lineWidth: 1)
+            }
+        }
+        .shadow(color: p.red.alpha(0.35 * glow).color, radius: 10 * glow)
+        .overlay(alignment: .leading) { if b.bar { Rectangle().fill(p.red.color).frame(width: 3) } }
+        .frame(maxWidth: maxWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 8).padding(.vertical, 8)
+        // The bubble lights up as it lands (nanocode's stream-complete-pulse, as in its iOS app's AIBubble).
+        .onChange(of: streaming) { was, now in
+            guard was, !now, !answer.isEmpty else { return }
+            glow = 1
+            withAnimation(.easeOut(duration: 0.7)) { glow = 0 }
+        }
+        .contextMenu {
+            Button { UIPasteboard.general.string = Markdown.plainText(answer) } label: { Label("Copy", systemImage: "doc.on.doc") }
+            if actions.enabled && !streaming {
+                Button { draft = answer; editing = true } label: { Label("Edit", systemImage: "pencil") }
+                Button { actions.regenerate(id) } label: { Label("Regenerate", systemImage: "arrow.clockwise") }
+                Button { actions.ask(ReplyAction.shortenPrompt) } label: { Label("Shorten", systemImage: "arrow.down.right.and.arrow.up.left") }
+                Button { actions.ask(ReplyAction.explainPrompt) } label: { Label("Explain", systemImage: "questionmark.circle") }
+                Button { actions.fork(id) } label: { Label("Fork conversation", systemImage: "arrow.triangle.branch") }
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: streaming)
+    }
+
+    private var answer: String { ChatSession.visibleText(text) }
+}
+
+/// One tool call, as nanocode's tool rows: the icon, what it did and on what, the result in one line; tap for all
+/// of it. A whirl while it runs.
+struct ToolStepRow: View {
+    @Environment(ThemeStore.self) private var theme
+    let icon: String
+    let text: String
+    let summary: String
+    let detail: String
+    let running: Bool
+    @State private var open = false
+
+    var body: some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 6) {
+            Button { if !detail.isEmpty { withAnimation(.easeOut(duration: 0.2)) { open.toggle() } } } label: {
+                HStack(spacing: 7) {
+                    Icon(icon.isEmpty ? "tools" : icon, size: 12, color: p.red.color).frame(width: 14)
+                    Text(text).font(.system(size: 12, design: .monospaced)).foregroundStyle(p.fg.alpha(0.8).color).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    if running { Whirl(size: 10) } else if !summary.isEmpty {
+                        Text(summary).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(p.fg.alpha(0.45).color).lineLimit(1)
+                    }
+                    if !detail.isEmpty {
+                        Icon("down", size: 9, color: p.fg.alpha(0.4).color, strokeWidth: 2.5).rotationEffect(.degrees(open ? 180 : 0))
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                ScrollView {
+                    Text(detail).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.hlFg.alpha(0.85).color)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 220)
+                .padding(8)
+                .background(p.hlBg.color, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(p.panel.alpha(0.7).color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.color))
+        .overlay(alignment: .leading) { Rectangle().fill(p.red.alpha(0.6).color).frame(width: 2).padding(.vertical, 4) }
+        .padding(.leading, 8).padding(.trailing, 20).padding(.vertical, 3)
+        .transition(.opacity.combined(with: .offset(y: 6)))
+    }
+}
+
+/// The pages a web answer came from: [1] host, tappable.
+struct SourcesRow: View {
+    @Environment(ThemeStore.self) private var theme
+    let sources: [WebSource]
+
+    var body: some View {
+        let p = theme.palette
+        FlowRow(spacing: 6) {
+            ForEach(Array(sources.enumerated()), id: \.offset) { i, s in
+                if let url = URL(string: s.url) {
+                    Link(destination: url) {
+                        HStack(spacing: 4) {
+                            Text("\(i + 1)").font(theme.font(10, .bold)).foregroundStyle(p.red.color)
+                            Text(s.host).font(theme.font(11)).foregroundStyle(p.fg.alpha(0.7).color).lineLimit(1)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(p.panel.color, in: Capsule())
+                        .overlay(Capsule().strokeBorder(p.border.color))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// .msg.typing: the red wave and what it's doing, until the first word comes.
+struct LocalTyping: View {
+    @Environment(ThemeStore.self) private var theme
+    let label: String
+    static let wave = ["▁▂▃", "▂▃▄", "▃▄▅", "▄▅▆", "▅▆▅", "▆▅▄", "▅▄▃", "▄▃▂", "▃▂▁"]
+
+    var body: some View {
+        let p = theme.palette, b = theme.bubbles.ai
+        TimelineView(.periodic(from: .now, by: 0.1)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 8) {
+                Text(Self.wave[Int(t / 0.12) % Self.wave.count]).font(.system(size: 12, design: .monospaced)).tracking(0.5).foregroundStyle(p.red.color)
+                Text(label + [".", "..", "..."][Int(t / 0.4) % 3]).font(theme.font(16 * 0.95 * 0.9)).foregroundStyle(p.fg.alpha(0.7).color).lineLimit(1)
+            }
+        }
+        .padding(.vertical, b.pad * 0.8).padding(.horizontal, 14)
+        .background(p.aiBubbleBg.color, in: RoundedRectangle(cornerRadius: b.radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: b.radius, style: .continuous).strokeBorder(p.bubbleBorder.color))
+        .padding(.leading, 8).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .transition(.opacity.combined(with: .offset(y: 6)))
+    }
+}
+
+/// .msg.meta: a line from the app (a model switched, a voice note), small and centered.
+struct MetaLine: View {
+    @Environment(ThemeStore.self) private var theme
+    let text: String
+    var body: some View {
+        let p = theme.palette
+        Text(text).font(theme.font(11.5)).foregroundStyle(p.fg.alpha(0.6).color).multilineTextAlignment(.center)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(p.panel.alpha(0.8).color, in: Capsule())
+            .overlay(Capsule().strokeBorder(p.border.color))
+            .frame(maxWidth: .infinity).padding(.vertical, 6).padding(.leading, 12)
+    }
+}
+
+/// The engine's line: loading, reading the prompt, tokens per second, memory. A dot in the state's color.
+struct StatusLine: View {
+    @Environment(ThemeStore.self) private var theme
+    @ObservedObject var chat: ChatSession
+
+    var body: some View {
+        let p = theme.palette
+        if !chat.status.isEmpty {
+            let c: RGB = {
+                switch chat.phase {
+                case .ready: return p.colorSuccess
+                case .generating: return p.red
+                case .loading, .idle: return p.colorWarning
+                case .failed: return p.colorError
+                }
+            }()
+            HStack(spacing: 7) {
+                Circle().fill(c.color).frame(width: 6, height: 6).shadow(color: c.alpha(0.7).color, radius: 3)
+                Text(chat.status).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(p.fg.alpha(0.55).color).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 5)
+        }
+    }
+}
+
+// MARK: - Composer
+
+/// #composer: the box (the text, then attach · talk · Send or Stop), as nanocode's.
+struct LocalComposer: View {
+    @Environment(ThemeStore.self) private var theme
+    @ObservedObject var chat: ChatSession
+    @ObservedObject var voice: VoiceChat
+    @Binding var input: String
+    @Binding var focused: Bool
+    let readingDocument: Bool
+    let photos: () -> Void
+    let files: () -> Void
+    let pasteImage: () -> Void
+    let send: () -> Void
+    var toast: (String) -> Void = { _ in }
+    @State private var launch = false
+
+    var body: some View {
+        let p = theme.palette
+        let canSend = chat.phase == .ready && (!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.attachments.isEmpty)
+        let listening = voice.mode == .listening
+        VStack(alignment: .leading, spacing: 8) {
+            if !chat.attachments.isEmpty || readingDocument { chips }
+            // never disabled: a disabled field that had focus takes it (and the keyboard) back when it's enabled
+            // again, after you'd put the keyboard away. Send still waits for the model.
+            ComposerField(text: $input, focused: $focused, font: theme.uiFont(16), color: UIColor(p.fg.color),
+                          tint: UIColor(p.red.color), longPaste: takePaste, pasteImage: { _ in pasteImage() })
+                .frame(minHeight: 24)
+                .background(alignment: .topLeading) {
+                    if input.isEmpty {
+                        Text(placeholder).font(theme.font(16)).foregroundStyle(p.fg.alpha(0.35).color).lineLimit(1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onChange(of: input) { old, new in pasteCheck(old, new) }
+            HStack(spacing: 8) {
+                // Files, and Photos (pictures and videos; hold it to paste a picture)
+                Button(action: files) {
+                    Icon("paperclip", size: 16, color: p.fg.color).frame(width: 30, height: 32).opacity(0.5)
+                }
+                .buttonStyle(PressScale())
+                .accessibilityLabel("Attach files")
+                Button(action: photos) {
+                    Icon("image", size: 16, color: p.fg.color).frame(width: 30, height: 32).opacity(0.5)
+                }
+                .buttonStyle(PressScale())
+                .accessibilityLabel("Attach photos or videos")
+                .contextMenu {
+                    Button { photos() } label: { Label("Photos and videos", systemImage: "photo.on.rectangle") }
+                    Button { pasteImage() } label: { Label("Paste picture", systemImage: "doc.on.clipboard") }
+                        .disabled(!UIPasteboard.general.hasImages)
+                }
+                // nanocode's think button: the brain, how hard the model thinks (for models that can: GGUF ones)
+                if chat.gguf != nil { thinkButton }
+                Spacer(minLength: 0)
+                MicButton(voice: voice, canListen: chat.phase == .ready)
+                if chat.phase == .generating {
+                    Button { if chat.stop() { voice.stopSpeaking() } } label: {
+                        Icon("stop", size: 12, color: p.fg.color).frame(width: 32, height: 32)
+                            .box(p.sendBtn.mix(p.panel, 0.3).color, border: p.border.color, radius: 8)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+                } else {
+                    Button {
+                        guard canSend || listening else { return }
+                        withAnimation(.timingCurve(0.6, 0, 0.4, 1, duration: 0.3)) { launch = true }
+                        Task { try? await Task.sleep(nanoseconds: 300_000_000); launch = false }
+                        send()
+                    } label: {
+                        Icon("up", size: 16, color: .white, strokeWidth: 2.5)
+                            .offset(y: launch ? -26 : 0).opacity(launch ? 0 : 1)
+                            .frame(width: 32, height: 32)
+                            .background(p.sendBtn.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(PressScale())
+                    .opacity(canSend || listening ? 1 : 0.55)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+                }
+            }
+            .padding(.top, 4)
+            .animation(.spring(response: 0.3, dampingFraction: 0.6), value: chat.phase == .generating)
+        }
+        .padding(.vertical, 10).padding(.horizontal, 12)
+        .background(p.inputBg.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder((listening ? p.red.alpha(0.6) : focused ? p.red.mix(p.inputBorder, 0.45) : p.inputBorder).color)
+        }
+        .padding(.bottom, 6)
+    }
+
+    /// A long paste becomes a file chip (as the page does past 1500 characters or 25 lines).
+    /// A paste this long goes as a chip (nanocode's: over 1500 characters, or 25 lines).
+    private static func isLong(_ s: String) -> Bool {
+        s.count > ChatAttachment.pasteChars || s.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } >= ChatAttachment.pasteLines
+    }
+
+    /// A paste, before it lands in the box: a long one becomes a chip.
+    private func takePaste(_ s: String) -> Bool {
+        guard Self.isLong(s) else { return false }
+        withAnimation(.easeOut(duration: 0.2)) { chat.attachments.append(.paste(s)) }
+        toast("Long paste attached as a file: tap it to put it back in the box")
+        return true
+    }
+
+    /// Text that got into the box some other way (the keyboard's own paste, dictation, a share): what came in,
+    /// wherever it went (at the end, the middle, over a selection), and if it's long, it's a chip instead.
+    private func pasteCheck(_ old: String, _ new: String) {
+        guard new.count - old.count > 200 else { return }
+        let o = Array(old), n = Array(new)
+        var pre = 0
+        while pre < o.count, pre < n.count, o[pre] == n[pre] { pre += 1 }
+        var suf = 0
+        while suf < o.count - pre, suf < n.count - pre, o[o.count - 1 - suf] == n[n.count - 1 - suf] { suf += 1 }
+        let inserted = String(n[pre..<(n.count - suf)])
+        guard Self.isLong(inserted) else { return }
+        input = String(n[..<pre]) + String(o[(o.count - suf)...])
+        withAnimation(.easeOut(duration: 0.2)) { chat.attachments.append(.paste(inserted)) }
+        toast("Long paste attached as a file: tap it to put it back in the box")
+    }
+
+    /// #chips: pictures as thumbnails, a paste as "Pasted text · N lines" (tap: back in the box), files by name; ×.
+    private var chips: some View {
+        let p = theme.palette
+        let fit = chat.attachedDocumentFit
+        return VStack(alignment: .leading, spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(chat.attachments) { a in
+                        ZStack(alignment: .topTrailing) {
+                            Group {
+                                if a.kind == .picture || a.kind == .video {
+                                    ZStack {
+                                        if let t = a.thumbnail { Image(uiImage: t).resizable().scaledToFill() } else { p.panel.color }
+                                        if a.kind == .video {
+                                            Image(systemName: "play.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                                                .frame(width: 24, height: 24).background(.black.opacity(0.45), in: Circle())
+                                        }
+                                    }
+                                    .frame(width: 54, height: 54)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.color))
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { openChip(a) }
+                                } else if a.kind == .pasted {
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        HStack(spacing: 6) { Icon("file", size: 14, color: p.red.color); Text("Pasted text").font(theme.font(12, .medium)).foregroundStyle(p.fg.color) }
+                                        Text("\(a.lines) lines").font(theme.font(10)).foregroundStyle(p.fg.alpha(0.5).color)
+                                    }
+                                    .padding(.horizontal, 10).frame(height: 40).box(p.bg.color, border: p.border.color, radius: 8)
+                                    .onTapGesture {
+                                        input += a.pasted ?? ""
+                                        chat.attachments.removeAll { $0.id == a.id }
+                                    }
+                                } else {
+                                    HStack(spacing: 6) {
+                                        Icon("file", size: 14, color: p.red.color)
+                                        Text(a.name).font(theme.font(12)).foregroundStyle(p.fg.alpha(0.7).color).lineLimit(1).frame(maxWidth: 150)
+                                    }
+                                    .padding(.horizontal, 10).frame(height: 40).box(p.bg.color, border: p.border.color, radius: 8)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { openChip(a) }
+                                }
+                            }
+                            Button { withAnimation(.easeOut(duration: 0.15)) { chat.attachments.removeAll { $0.id == a.id } } } label: {
+                                Text("×").font(.system(size: 11)).foregroundStyle(p.fg.color).frame(width: 18, height: 18)
+                                    .background(p.panel.color, in: Circle()).overlay(Circle().strokeBorder(p.border.color))
+                            }
+                            .buttonStyle(.plain).offset(x: 6, y: -6)
+                        }
+                        .transition(.scale.combined(with: .opacity))
+                    }
+                    if readingDocument { Whirl(size: 14).frame(width: 40, height: 40) }
+                }
+                .padding(.top, 6).padding(.trailing, 6).padding(.leading, 2)
+            }
+            // what reaches the model, when it's not all of it
+            if let fit, fit.truncated || fit.text.isEmpty {
+                Text(fit.text.isEmpty ? "No room left in this chat: start a new chat"
+                     : "Too long to read at once: it's read in parts, all of it (takes a while)")
+                    .font(theme.font(10.5)).foregroundStyle((fit.text.isEmpty ? p.colorWarning : p.fg.alpha(0.5)).color).lineLimit(2)
+            }
+        }
+    }
+
+    /// .icon.think: the brain in red at .5 (.85 on high); a menu of the levels, the one in use checked.
+    private var thinkButton: some View {
+        let p = theme.palette
+        let level = GGUFSettings.think
+        return Menu {
+            Section("How hard the model thinks") {
+                ForEach(GGUFSettings.thinkLevels, id: \.self) { l in
+                    Button { chat.setThink(l); toast("Thinking: " + l) } label: {
+                        if l == level { Label(l + " · " + (GGUFSettings.thinkHelp[l] ?? ""), systemImage: "checkmark") }
+                        else { Text(l + " · " + (GGUFSettings.thinkHelp[l] ?? "")) }
+                    }
+                }
+            }
+        } label: {
+            Icon("brain", size: 15, color: p.red.color)
+                .frame(width: 30, height: 32)
+                .opacity(level == "high" ? 0.85 : level == "off" ? 0.35 : 0.5)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Thinking: " + level)
+    }
+
+    /// A chip opens in the gallery with the others waiting to be sent.
+    private func openChip(_ a: ChatAttachment) {
+        guard let u = a.openURL else { return }
+        let list = chat.attachments.compactMap { x in x.openURL.map { (url: $0, label: x.kind == .picture || x.kind == .video ? nil : x.name) } }
+        MediaGallery.show(MediaGallery.items(list), at: u)
+    }
+
+    private var placeholder: String {
+        switch voice.mode {
+        case .listening: return "Listening…"
+        case .speaking: return "Speaking…"
+        case .idle: return !chat.attachments.isEmpty ? "Ask about it, or send to summarize…" : (chat.hasModel ? "Message \(chat.modelShort)…" : "Get a model to start")
+        }
+    }
+}
+
+/// Talk: the mic (idle), the wave (listening: tap to send), the speaker crossed out (speaking: tap to stop).
+struct MicButton: View {
+    @Environment(ThemeStore.self) private var theme
+    @ObservedObject var voice: VoiceChat
+    let canListen: Bool
+
+    var body: some View {
+        let p = theme.palette
+        let active = voice.mode != .idle
+        Button { voice.micTapped() } label: {
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: voice.mode != .listening)) { ctx in
+                let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
+                let k = voice.mode == .listening ? 0.5 - 0.5 * cos(2 * .pi * t) : 0
+                Icon(def: icon, size: 16, color: active ? p.red.color : p.fg.color)
+                    .opacity(active ? 1 : (canListen ? 0.5 : 0.25))
+                    .frame(width: 32, height: 32)
+                    .background(p.red.alpha(active ? 0.12 : 0).color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        if active { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.red.alpha(0.35 + 0.35 * k).color) }
+                    }
+                    .shadow(color: p.red.alpha(0.35 * k).color, radius: 6 * k)
+            }
+        }
+        .buttonStyle(PressScale())
+        .disabled(!active && !canListen)
+        .accessibilityLabel(voice.mode == .idle ? "Talk" : voice.mode == .listening ? "Stop listening and send" : "Stop speaking")
+    }
+
+    private var icon: IconDef {
+        switch voice.mode {
+        case .idle: return LocalIcons.mic
+        case .listening: return LocalIcons.wave
+        case .speaking: return LocalIcons.speakerOff
+        }
+    }
+}
+
+/// Icons nanocode's page doesn't have, drawn the same way (24-unit, stroke, round caps).
+enum LocalIcons {
+    private static let box = CGRect(x: 0, y: 0, width: 24, height: 24)
+    static let mic = IconDef(viewBox: box, shapes: [.rect(9, 2, 6, 12, 3, .stroke), .path("M19 10v2a7 7 0 0 1-14 0v-2", .stroke), .line(12, 19, 12, 22)])
+    static let wave = IconDef(viewBox: box, shapes: [.path("M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3", .stroke)])
+    static let speakerOff = IconDef(viewBox: box, shapes: [.poly([11, 5, 6, 9, 2, 9, 2, 15, 6, 15, 11, 19], closed: true, .stroke), .line(22, 9, 16, 15), .line(16, 9, 22, 15)])
+}
+
+private struct DevRepo: Identifiable { let id: String }
+
+/// The chat keeps to its newest message: when a chat opens, as a reply streams, when one is done (its buttons come
+/// in under it and the status line changes after the last word), and when the room for it gets smaller.
+private struct StickToEnd: ViewModifier {
+    let proxy: ScrollViewProxy
+    @ObservedObject var chat: ChatSession
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { DispatchQueue.main.async { end() } }
+            .onChange(of: chat.chatID) { _, _ in DispatchQueue.main.async { end() } }
+            .onChange(of: chat.messages.last?.text) { _, _ in end() }
+            .onChange(of: chat.messages.count) { _, _ in end(animated: true) }
+            .onChange(of: chat.phase) { old, new in
+                guard old == .generating, new != .generating else { return }
+                for delay in [0.0, 0.12, 0.35] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { end(animated: true) }
+                }
+            }
+            .background {
+                GeometryReader { g in
+                    Color.clear.onChange(of: g.size.height) { old, new in if new < old - 0.5 { end() } }
+                }
+            }
+    }
+
+    private func end(animated: Bool = false) {
+        if animated { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) } }
+        else { proxy.scrollTo("end", anchor: .bottom) }
+    }
+}

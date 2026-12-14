@@ -1,0 +1,138 @@
+import Foundation
+
+/// One saved chat: what was said, with which model, and when. A JSON file per chat in Application Support/chats.
+struct SavedChat: Codable, Identifiable, Equatable {
+    struct Message: Codable, Equatable {
+        let role: String
+        let text: String
+        var sources: [WebSource]?
+        var icon: String?
+        var summary: String?
+        var detail: String?
+        var tool: String?
+        var args: String?
+        var images: [String]?
+        var files: [String]?
+        /// What the model was given for a question with attachments (their text, then the question).
+        var prompt: String?
+    }
+
+    let id: UUID
+    var title: String
+    var model: String
+    let created: Date
+    var updated: Date
+    var messages: [Message]
+    /// Named by you (Rename): the title stays.
+    var renamed: Bool?
+}
+
+/// The saved chats, newest first. Chats stay on the phone.
+@MainActor
+final class ChatStore: ObservableObject {
+    static let shared = ChatStore()
+
+    @Published private(set) var chats: [SavedChat] = []
+
+    private let dir: URL
+
+    private init() {
+        dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("chats", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        chats = files.filter { $0.pathExtension == "json" }
+            .compactMap { try? decoder.decode(SavedChat.self, from: Data(contentsOf: $0)) }
+            .sorted { $0.updated > $1.updated }
+        sweepFiles()
+    }
+
+    /// Pictures, videos and files no saved chat uses any more (a chat deleted, a chip taken off with ×), a day old:
+    /// they go, so the phone doesn't fill up with them.
+    private func sweepFiles() {
+        var used = Set<String>()
+        for c in chats {
+            for m in c.messages {
+                for i in m.images ?? [] { used.insert(i) }
+                for f in m.files ?? [] {
+                    let parts = f.components(separatedBy: "\u{1F}")
+                    if parts.count > 1, let top = parts[1].split(separator: "/").first { used.insert(String(top)) }
+                }
+            }
+        }
+        let folder = ChatAttachment.folder
+        Task.detached(priority: .background) {
+            let fm = FileManager.default
+            let dayAgo = Date().addingTimeInterval(-86_400)
+            let entries = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            for e in entries where !used.contains(e.lastPathComponent) {
+                let changed = (try? e.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                if changed < dayAgo { try? fm.removeItem(at: e) }
+            }
+        }
+    }
+
+    private func url(_ id: UUID) -> URL { dir.appendingPathComponent(id.uuidString + ".json") }
+
+    func save(_ chat: SavedChat) {
+        chats.removeAll { $0.id == chat.id }
+        chats.insert(chat, at: 0)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(chat) { try? data.write(to: url(chat.id), options: .atomic) }
+    }
+
+    func rename(_ id: UUID, to title: String) {
+        guard var c = chats.first(where: { $0.id == id }) else { return }
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        c.title = t
+        c.renamed = true
+        let i = chats.firstIndex { $0.id == id }!
+        chats[i] = c
+        write(c)
+    }
+
+    /// A chat as Markdown, for Export.
+    static func markdown(_ c: SavedChat) -> String {
+        var out = "# \(c.title)\n\n"
+        for m in c.messages {
+            switch m.role {
+            case "user": out += "**You**\n\n\(m.text)\n\n"
+            case "assistant":
+                let a = ReplyText.visible(m.text)
+                if !a.isEmpty { out += "**\(c.model)**\n\n\(a)\n\n" }
+            case "tool": out += "> \(m.text)\(m.summary.map { " → " + $0 } ?? "")\n\n"
+            default: break
+            }
+        }
+        return out
+    }
+
+    private func write(_ chat: SavedChat) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(chat) { try? data.write(to: url(chat.id), options: .atomic) }
+    }
+
+    func delete(_ id: UUID) {
+        chats.removeAll { $0.id == id }
+        try? FileManager.default.removeItem(at: url(id))
+    }
+
+    func deleteAll() {
+        chats.forEach { try? FileManager.default.removeItem(at: url($0.id)) }
+        chats = []
+    }
+
+    /// "Explain why the sky is blue…": the first question, on one line.
+    static func title(from text: String) -> String {
+        var t = text
+        if t.hasPrefix("📄 "), let nl = t.firstIndex(of: "\n") { t = String(t[t.index(after: nl)...]) }
+        t = t.split(whereSeparator: \.isNewline).first.map(String.init) ?? t
+        t = t.trimmingCharacters(in: .whitespaces)
+        return t.count > 60 ? String(t.prefix(58)) + "…" : (t.isEmpty ? "New chat" : t)
+    }
+}
