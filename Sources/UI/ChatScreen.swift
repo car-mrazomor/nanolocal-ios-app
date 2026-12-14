@@ -344,7 +344,7 @@ struct ChatScreen: View {
                     }
                 case .message(let msg):
                     MessageRow(id: msg.id, role: msg.role, text: msg.text, sources: msg.sources,
-                               images: msg.images, files: msg.files,
+                               images: msg.images, files: msg.files, time: msg.time,
                                streaming: chat.phase == .generating && msg.id == chat.messages.last?.id,
                                model: chat.modelShort, typing: chat.typingLabel, maxWidth: maxW, actions: actions)
                 }
@@ -528,6 +528,7 @@ struct MessageRow: View {
     var sources: [WebSource] = []
     var images: [String] = []
     var files: [String] = []
+    var time: Date? = nil
     let streaming: Bool
     let model: String
     var typing = ChatSession.readingLabel
@@ -536,7 +537,7 @@ struct MessageRow: View {
 
     var body: some View {
         switch role {
-        case .user: LocalUserBubble(id: id, text: text, images: images, files: files, maxWidth: maxWidth, actions: actions)
+        case .user: LocalUserBubble(id: id, text: text, images: images, files: files, time: time, maxWidth: maxWidth, actions: actions)
         case .assistant:
             // Only the answer shows: until it starts, "Thinking…" (or what the chat is doing); a tool call shows as
             // its step. The model's thinking itself is never shown.
@@ -544,7 +545,7 @@ struct MessageRow: View {
             if answer.isEmpty {
                 if streaming { LocalTyping(label: ChatSession.thinkingText(text)?.open == true ? "Thinking" : typing) }
             } else {
-                LocalAIBubble(id: id, text: text, sources: sources, model: model, streaming: streaming, maxWidth: maxWidth, actions: actions)
+                LocalAIBubble(id: id, text: text, sources: sources, model: model, time: time, streaming: streaming, maxWidth: maxWidth, actions: actions)
             }
         case .note: MetaLine(text: text)
         case .tool: EmptyView()
@@ -553,12 +554,33 @@ struct MessageRow: View {
 }
 
 /// .msg.user: the bubble's colors, radius, padding, border and bar from the theme's Bubbles settings; Copy under it.
+/// .role-timestamp: the time a message was said, small and muted after the name; not today, the date too
+/// ("Dec 12, 9:41"; another year adds it). Long-press shows the full date and time.
+struct MessageTime: View {
+    @Environment(ThemeStore.self) private var theme
+    let date: Date
+
+    var body: some View {
+        let cal = Calendar.current
+        let time = date.formatted(date: .omitted, time: .shortened)
+        let day = cal.isDateInToday(date) ? "" :
+            date.formatted(cal.isDate(date, equalTo: .now, toGranularity: .year) ? .dateTime.month(.abbreviated).day()
+                                                                              : .dateTime.month(.abbreviated).day().year()) + ", "
+        Text(day + time)
+            .font(theme.font(ChatMetrics(theme: theme).body * 0.7))
+            .foregroundStyle(theme.palette.colorMutedAlt.color)
+            .lineLimit(1).fixedSize()
+            .contextMenu { Text(date.formatted(date: .complete, time: .standard)) }
+    }
+}
+
 struct LocalUserBubble: View {
     @Environment(ThemeStore.self) private var theme
     let id: UUID
     let text: String
     var images: [String] = []
     var files: [String] = []
+    var time: Date? = nil
     let maxWidth: CGFloat
     var actions = MessageActions()
     @State private var editing = false
@@ -568,10 +590,13 @@ struct LocalUserBubble: View {
         let p = theme.palette, b = theme.bubbles.user, m = ChatMetrics(theme: theme)
         let shape = UnevenRoundedRectangle(topLeadingRadius: b.radius, bottomLeadingRadius: b.radius, bottomTrailingRadius: 0, topTrailingRadius: b.radius)
         VStack(alignment: .trailing, spacing: 0) {
-            if b.name {
+            if b.name || (b.time && time != nil) {
                 HStack(spacing: 6) {
-                    Circle().fill(p.fg.alpha(0.4).color).frame(width: 8, height: 8)
-                    Text("You").font(theme.font(m.body * 0.9, .semibold)).foregroundStyle(p.fg.alpha(0.6).color)
+                    if b.name {
+                        Circle().fill(p.fg.alpha(0.4).color).frame(width: 8, height: 8)
+                        Text("You").font(theme.font(m.body * 0.9, .semibold)).foregroundStyle(p.fg.alpha(0.6).color)
+                    }
+                    if b.time, let time { MessageTime(date: time) }
                 }
                 .padding(.bottom, 6)
             }
@@ -616,6 +641,7 @@ struct LocalAIBubble: View {
     let text: String
     var sources: [WebSource] = []
     let model: String
+    var time: Date? = nil
     let streaming: Bool
     let maxWidth: CGFloat
     var actions = MessageActions()
@@ -627,10 +653,13 @@ struct LocalAIBubble: View {
         let p = theme.palette, b = theme.bubbles.ai, m = ChatMetrics(theme: theme)
         let shape = UnevenRoundedRectangle(topLeadingRadius: b.radius, bottomLeadingRadius: 0, bottomTrailingRadius: b.radius, topTrailingRadius: b.radius)
         VStack(alignment: .leading, spacing: 0) {
-            if b.name {
+            if b.name || (b.time && time != nil) {
                 HStack(spacing: 6) {
-                    Icon(def: Icons.provider(for: model) ?? Icons.provider(for: "qwen") ?? Icons.named("cpu"), size: 12, color: p.modelName.color).frame(width: 14, height: 14)
-                    Text(model).font(theme.font(m.body * 0.9, .semibold)).foregroundStyle(p.modelName.color).lineLimit(1)
+                    if b.name {
+                        Icon(def: Icons.provider(for: model) ?? Icons.provider(for: "qwen") ?? Icons.named("cpu"), size: 12, color: p.modelName.color).frame(width: 14, height: 14)
+                        Text(model).font(theme.font(m.body * 0.9, .semibold)).foregroundStyle(p.modelName.color).lineLimit(1)
+                    }
+                    if b.time, let time { MessageTime(date: time) }
                     if streaming { Whirl(size: 11) }
                 }
                 .padding(.bottom, 6)

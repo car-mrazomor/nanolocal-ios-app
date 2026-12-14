@@ -15,6 +15,8 @@ struct SavedChat: Codable, Identifiable, Equatable {
         var files: [String]?
         /// What the model was given for a question with attachments (their text, then the question).
         var prompt: String?
+        /// When it was said (seconds since 1970); chats saved before this kept no time.
+        var time: Double?
     }
 
     let id: UUID

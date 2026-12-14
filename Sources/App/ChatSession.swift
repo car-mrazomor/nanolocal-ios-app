@@ -23,6 +23,8 @@ struct ChatMessage: Identifiable {
     var files: [String] = []
     /// What the model was given for this question when it differs from what's shown (a document's text with it).
     var prompt: String? = nil
+    /// When it was said: now for a new message, the saved time in a chat opened again (none in older chats).
+    var time: Date? = Date()
 }
 
 final class StopFlag: @unchecked Sendable {
@@ -467,7 +469,8 @@ final class ChatSession: ObservableObject {
         messages = saved.messages.map {
             ChatMessage(role: ChatMessage.Role(rawValue: $0.role) ?? .note, text: $0.text, sources: $0.sources ?? [],
                         icon: $0.icon ?? "", summary: $0.summary ?? "", detail: $0.detail ?? "",
-                        tool: $0.tool ?? "", args: $0.args ?? "", images: $0.images ?? [], files: $0.files ?? [], prompt: $0.prompt)
+                        tool: $0.tool ?? "", args: $0.args ?? "", images: $0.images ?? [], files: $0.files ?? [], prompt: $0.prompt,
+                        time: $0.time.map { Date(timeIntervalSince1970: $0) })
         }
         chatID = saved.id
         chatCreated = saved.created
@@ -494,7 +497,8 @@ final class ChatSession: ObservableObject {
                       icon: $0.icon.isEmpty ? nil : $0.icon, summary: $0.summary.isEmpty ? nil : $0.summary,
                       detail: $0.detail.isEmpty ? nil : $0.detail, tool: $0.tool.isEmpty ? nil : $0.tool,
                       args: $0.args.isEmpty ? nil : $0.args, images: $0.images.isEmpty ? nil : $0.images,
-                      files: $0.files.isEmpty ? nil : $0.files, prompt: $0.prompt)
+                      files: $0.files.isEmpty ? nil : $0.files, prompt: $0.prompt,
+                      time: $0.time?.timeIntervalSince1970)
             },
             renamed: was?.renamed)
         ChatStore.shared.save(saved)
@@ -849,7 +853,8 @@ final class ChatSession: ObservableObject {
                       icon: $0.icon.isEmpty ? nil : $0.icon, summary: $0.summary.isEmpty ? nil : $0.summary,
                       detail: $0.detail.isEmpty ? nil : $0.detail, tool: $0.tool.isEmpty ? nil : $0.tool,
                       args: $0.args.isEmpty ? nil : $0.args, images: $0.images.isEmpty ? nil : $0.images,
-                      files: $0.files.isEmpty ? nil : $0.files, prompt: $0.prompt)
+                      files: $0.files.isEmpty ? nil : $0.files, prompt: $0.prompt,
+                      time: $0.time?.timeIntervalSince1970)
             },
             renamed: true)
         ChatStore.shared.save(copy)
