@@ -2,7 +2,7 @@ import Foundation
 
 /// The model's tools, as nanocode's agent has them: it decides by itself when to search the web, read a page, or use
 /// the notes, in Qwen's tool format (Hermes: <tools> in the system message, <tool_call> in its reply, <tool_response> back).
-/// The app can't write files or run commands here; these are the tools a phone can give it.
+/// Its files (read, write, edit) stay in a folder of the app's own; it can't run commands here.
 enum AgentTools {
     /// The web tools (web_search, read_page); the notes tool is always there (it never leaves the phone).
     static let enabledKey = "nc.agentTools"
@@ -32,7 +32,12 @@ enum AgentTools {
     }
 
     /// The system message's tool part (Qwen's own wording), with when and how to use them.
-    static func preamble(web: Bool) -> String {
+    /// `compact`: for a small context (4K): the tools used less often are named, and the model loads their
+    /// descriptions with more_tools when it needs one.
+    static func preamble(web: Bool, compact: Bool = false) -> String {
+        let all = ToolGroup.enabled
+        let groups = compact ? all.filter { !$0.deferrable } : all
+        let later = compact ? all.filter(\.deferrable) : []
         let webSchemas = """
         {"type": "function", "function": {"name": "web_search", "description": "Search the web. Returns titles, URLs and snippets of the top results.", "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "what to search for, a few keywords"}}, "required": ["query"]}}}
         {"type": "function", "function": {"name": "read_page", "description": "Read a web page as plain text. Use it on the most useful URLs from web_search.", "parameters": {"type": "object", "properties": {"url": {"type": "string", "description": "the full URL"}}, "required": ["url"]}}}
@@ -51,7 +56,7 @@ enum AgentTools {
 
         You are provided with function signatures within <tools></tools> XML tags:
         <tools>
-        \(web ? webSchemas : "")\(NotesStore.toolSchema.trimmingCharacters(in: .whitespacesAndNewlines))
+        \(web ? webSchemas : "")\(groups.map(\.schemas).joined(separator: "\n"))\(later.isEmpty ? "" : "\n" + ToolGroup.moreToolsSchema)\(Mail.config != nil ? "\n" + MailTools.schemas : "")
         </tools>
 
         For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
@@ -60,9 +65,10 @@ enum AgentTools {
         </tool_call>
 
         When to use them:
-        \(web ? webRules : "")- Use notes when the user mentions their notes, lists, todos or reminders ("add milk to my shopping list": search or list first, then append to the right note, or add one). A reminder is a due_date with the time zone offset.
-        - Don't use the tools for chatting, writing, code or math you can do yourself.
+        \(web ? webRules : "")\(groups.map(\.rules).joined())\(Mail.config != nil ? MailTools.rules : "- Email isn't connected: when the user asks about their email, tell them to connect it in Settings → Email first.\n")\(later.isEmpty ? "" : "- More tools, loaded with more_tools first: " + later.map(\.brief).joined(separator: "; ") + ".\n")- Times you pass are local (\(zone)); today is \(Date().formatted(.dateTime.weekday(.wide).day().month(.wide).year())).
+        - Don't use the tools for chatting or writing you can do yourself.
         - Make one call at a time and wait for its result.
+        \(compact && later.contains(.skills) ? AgentContext.memoryText : AgentContext.text)
         """
     }
 
@@ -104,6 +110,32 @@ enum AgentTools {
         }
         if !enabled && (call.name == "web_search" || call.name == "read_page") {
             return failed("The web tools are off (Settings → Web tools). Answer from what you know, and say it may be out of date.")
+        }
+        if let g = ToolGroup.of(call.name), !ToolGroup.enabled.contains(g) {
+            return failed(g.on ? "This is a Nobody chat: no memory or skills, and nothing is kept. Help without them."
+                               : "The \(g.title) tool is turned off (Settings → Agent → Tools). Tell the user, and help without it.")
+        }
+        if call.name == "more_tools" { return moreTools(call.arguments) }
+        if let out = await agentTool(call) { return out }
+        if AgentFiles.names.contains(call.name) {
+            do {
+                let (summary, text) = try await AgentFiles.run(call.name, call.arguments, budget: budget)
+                return Outcome(summary: summary, detail: text, response: text, source: nil)
+            } catch let e as AgentFiles.Failure {
+                return failed(e.message)
+            } catch {
+                return failed(error.localizedDescription)
+            }
+        }
+        if MailTools.names.contains(call.name) {
+            do {
+                let (summary, text) = try await MailTools.run(call.name, call.arguments, budget: budget)
+                return Outcome(summary: summary, detail: text, response: text, source: nil)
+            } catch let e as MailTools.Failure {
+                return failed(e.message)
+            } catch {
+                return failed(error.localizedDescription)
+            }
         }
         switch call.name {
         case "notes":
@@ -151,7 +183,47 @@ enum AgentTools {
         default:
             return failed(call.name.isEmpty
                 ? "That tool call wasn't valid JSON. Use exactly: <tool_call>{\"name\": \"web_search\", \"arguments\": {\"query\": \"…\"}}</tool_call>"
-                : "There is no tool called \(call.name). The tools are \(enabled ? "web_search, read_page and notes" : "notes").")
+                : "There is no tool called \(call.name). The tools are " + ((enabled ? ["web_search", "read_page"] : []) + ToolGroup.enabled.flatMap(\.tools) + (Mail.config != nil ? MailTools.names.sorted() : [])).joined(separator: ", ") + ".")
+        }
+    }
+
+    /// The descriptions of tools left out of a compact prompt.
+    private static func moreTools(_ a: [String: Any]) -> Outcome {
+        let asked = (a["names"] as? [String]) ?? (a["names"] as? String).map { $0.components(separatedBy: CharacterSet(charactersIn: ", ")).filter { !$0.isEmpty } } ?? []
+        let groups = ToolGroup.enabled.filter { g in g.deferrable && asked.contains { g.tools.contains($0) || g.rawValue == $0 } }
+        guard !groups.isEmpty else {
+            return failed("Name tools to load: " + ToolGroup.enabled.filter(\.deferrable).flatMap(\.tools).joined(separator: ", "))
+        }
+        let text = "You can call these now:\n<tools>\n" + groups.map(\.schemas).joined(separator: "\n") + "\n</tools>\n"
+            + groups.map(\.rules).joined() + (groups.contains(.skills) ? Skills.promptText() : "")
+        return Outcome(summary: groups.map(\.title).joined(separator: ", "), detail: text, response: text, source: nil)
+    }
+
+    /// The phone's tools (memory, map, calculator, calendar…): nil for the others.
+    private static func agentTool(_ call: Call) async -> Outcome? {
+        let a = call.arguments
+        do {
+            let r: (String, String)
+            switch call.name {
+            case "remember": r = await MainActor.run { Memory.shared.run(a) }
+            case "map": r = await Task.detached { WorldMap.shared.run(a) }.value
+            case "calculate": r = await Calculator.run(a["code"] as? String ?? a["expression"] as? String ?? "")
+            case "calendar": r = try await PersonalTools.calendar(a)
+            case "reminders": r = try await PersonalTools.reminders(a)
+            case "contacts": r = try await PersonalTools.contacts(a)
+            case "clipboard": r = try await MainActor.run { try PersonalTools.clipboard(a) }
+            case "timer": r = try await Timers.timer(a)
+            case "schedule": r = try await Timers.schedule(a)
+            case "skill", "save_skill": r = try Skills.run(call.name, a)
+            default: return nil
+            }
+            return Outcome(summary: r.0, detail: r.1, response: r.1, source: nil)
+        } catch let e as PersonalTools.Failure {
+            return failed(e.message)
+        } catch let e as Timers.Failure {
+            return failed(e.message)
+        } catch {
+            return failed(error.localizedDescription)
         }
     }
 
@@ -168,6 +240,28 @@ enum AgentTools {
             let action = call.arguments["action"] as? String ?? ""
             let what = (call.arguments["note"] as? String) ?? (call.arguments["title"] as? String) ?? (call.arguments["query"] as? String) ?? ""
             return ("note", "Notes", action + (what.isEmpty ? "" : " · " + what))
+        case "read": return ("file", "Read", call.arguments["path"] as? String ?? "")
+        case "write": return ("file", "Write", call.arguments["path"] as? String ?? "")
+        case "edit": return ("pencil", "Edit", call.arguments["path"] as? String ?? "")
+        case "remember": return ("brain", (call.arguments["forget"] as? Bool ?? false) ? "Forget" : "Remember", call.arguments["fact"] as? String ?? "")
+        case "map": return ("globe", "Map", call.arguments["place"] as? String ?? "")
+        case "calculate": return ("term", "Calculate", String((call.arguments["code"] as? String ?? "").prefix(60)))
+        case "calendar": return ("clock", "Calendar", ([call.arguments["action"] as? String, call.arguments["title"] as? String].compactMap { $0 }).joined(separator: " · "))
+        case "reminders": return ("checklist", "Reminders", ([call.arguments["action"] as? String, call.arguments["title"] as? String].compactMap { $0 }).joined(separator: " · "))
+        case "contacts": return ("notebook", "Contacts", call.query)
+        case "clipboard": return ("copy", "Clipboard", call.arguments["action"] as? String ?? "")
+        case "timer": return ("bell", "Timer", (call.arguments["text"] as? String) ?? (call.arguments["minutes"].map { "\($0) min" } ?? (call.arguments["action"] as? String ?? "")))
+        case "schedule": return ("clock", "Schedule", (call.arguments["task"] as? String) ?? (call.arguments["action"] as? String ?? ""))
+        case "skill": return ("puzzle", "Skill", call.arguments["name"] as? String ?? "")
+        case "more_tools": return ("tools", "Load tools", ((call.arguments["names"] as? [String]) ?? []).joined(separator: ", "))
+        case "save_skill": return ("puzzle", "Save skill", call.arguments["name"] as? String ?? "")
+        case "email_list": return ("mail", "Email", (call.arguments["folder"] as? String) ?? "inbox")
+        case "email_search": return ("search", "Email search", call.query)
+        case "email_read": return ("mail", "Read email", "\(call.arguments["uid"] ?? "")")
+        case "email_folders": return ("folder", "Email folders", "")
+        case "email_draft": return ("pencil", "Email draft", "\(call.arguments["to"] ?? "")")
+        case "email_send": return ("send", "Email to send", "\(call.arguments["to"] ?? "")")
+        case "email_tag": return ("mail", "Email", "\(call.arguments["move_to"] as? String ?? "tag")")
         default: return ("tools", call.name.isEmpty ? "Tool call" : call.name, "")
         }
     }

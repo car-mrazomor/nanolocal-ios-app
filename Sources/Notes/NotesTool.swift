@@ -2,9 +2,12 @@ import Foundation
 
 /// The model's notes tool (nanokit/notes.py tool_notes), on the notes kept on this phone.
 extension NotesStore {
-    static let toolSchema = """
-    {"type": "function", "function": {"name": "notes", "description": "The user's notes (lists, todos, reminders, ideas; the app's Notes). action: list (titles; archived: true for the archive), search (query), read (note: id or title), add (title, content: Markdown, '- [ ] item' lines are a checklist; color, due_date: ISO date-time for a reminder, repeat: daily|weekdays|weekly|monthly|yearly), append (note, content: lines to add, e.g. '- [ ] milk'), check (note, item: the item's number from read, or its text; done: true/false), update (note, and any of title, content, color, pinned, due_date, repeat), archive (note). Use it when the user mentions their notes, lists or reminders.", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "search", "read", "add", "append", "check", "update", "archive"]}, "note": {"type": "string", "description": "the note's id, or its title"}, "query": {"type": "string"}, "title": {"type": "string"}, "content": {"type": "string"}, "item": {"type": "string", "description": "a checklist item's number (from read) or its text"}, "done": {"type": "boolean"}, "color": {"type": "string", "enum": ["none", "red", "orange", "yellow", "green", "blue", "purple"]}, "pinned": {"type": "boolean"}, "archived": {"type": "boolean"}, "due_date": {"type": "string", "description": "ISO 8601, with the time zone offset"}, "repeat": {"type": "string", "enum": ["none", "daily", "weekdays", "weekly", "monthly", "yearly"]}}, "required": ["action"]}}}
-    """
+    nonisolated static let toolSchema = ToolSchema.make("notes",
+        "The user's notes, lists and todos. action: list, search (query), read (note), add (title, content: Markdown, '- [ ] x' lines are a checklist; color; due_date for a reminder; repeat), append (note, content), check (note, item: number or text, done), update (note, fields), archive (note).",
+        [("action", "list|search|read|add|append|check|update|archive", ""), ("note", "string", "id or title"), ("query", "string", ""),
+         ("title", "string", ""), ("content", "string", ""), ("item", "string", ""), ("done", "boolean", ""),
+         ("color", "none|red|orange|yellow|green|blue|purple", ""), ("pinned", "boolean", ""), ("archived", "boolean", ""),
+         ("due_date", "string", "ISO 8601 with offset"), ("repeat", "none|daily|weekdays|weekly|monthly|yearly", "")], required: ["action"])
 
     struct ToolError: Error { let message: String }
 

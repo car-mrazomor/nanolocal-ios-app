@@ -131,6 +131,12 @@ final class ModelDownloadCenter: ObservableObject {
 
 /// Receives the one callback SwiftUI's app life cycle has no hook for.
 final class TensorFoldAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // notifications (timers, scheduled tasks, answers ready) shown while open too, and opened in the app
+        Notifier.shared.start()
+        return true
+    }
+
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
         if GGUFDownloads.shared.handleBackgroundEvents(identifier: identifier, completion: completionHandler) { return }

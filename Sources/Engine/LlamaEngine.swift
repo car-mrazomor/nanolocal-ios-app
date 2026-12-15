@@ -38,7 +38,7 @@ public enum GGUFSettings {
         let day = Date().formatted(.dateTime.weekday(.wide).day().month(.wide).year())
         return "You are a helpful assistant, running offline on the user's iPhone. Today is \(day) "
             + "(time zone \(AgentTools.zone)). Answer clearly; use Markdown for lists and code."
-            + "\n\n" + AgentTools.preamble(web: AgentTools.enabled)
+            + "\n\n" + AgentTools.preamble(web: AgentTools.enabled, compact: AgentContext.compact(contextTokens))
     }
 }
 
@@ -147,6 +147,9 @@ public final class LlamaEngine: ChatEngine, @unchecked Sendable {
 
     public func generate(prompt: String, maxTokens: Int, temperature: Float, onToken: @escaping (String) -> Bool) -> TurnStats {
         guard let ctx, let vocab else { return TurnStats(rc: -1, errorName: "NotLoaded") }
+        // the system message as it is now: tools turned on or off (email connected, web tools) since the chat began
+        let system = GGUFSettings.systemPrompt()
+        if turns.first?.0 == "system", turns[0].1 != system { turns[0].1 = system }
         let before = turns
         turns.append(("user", prompt))
         let forced: [UInt8] = hasThink && !thinking ? Array("<think>\n\n</think>\n\n".utf8) : []
@@ -168,6 +171,15 @@ public final class LlamaEngine: ChatEngine, @unchecked Sendable {
                 }
             }
             if nPast + tokens.count + 64 <= nCtx { break }
+            // Too long: first the earlier replies lose their thinking (what Qwen's own template does with past
+            // turns), then the oldest turns go.
+            if let i = turns.indices.first(where: { turns[$0].0 == "assistant" && turns[$0].1.contains("</think>") }) {
+                for j in i..<turns.count where turns[j].0 == "assistant" { turns[j].1 = Self.withoutThinking(turns[j].1) }
+                llama_memory_clear(llama_get_memory(ctx), true)
+                nPast = 0
+                held = []
+                continue
+            }
             if turns.count > 3 {
                 turns.removeSubrange(1...2)
                 llama_memory_clear(llama_get_memory(ctx), true)
@@ -265,6 +277,14 @@ public final class LlamaEngine: ChatEngine, @unchecked Sendable {
         stats.peakFootprintBytes = fp.peak
         stats.currentFootprintBytes = fp.now
         return stats
+    }
+
+    /// A reply without its <think>…</think> part.
+    static func withoutThinking(_ text: String) -> String {
+        guard let close = text.range(of: "</think>") else { return text }
+        let start = text.range(of: "<think>")?.lowerBound ?? text.startIndex
+        guard start <= close.lowerBound else { return text }
+        return String(text[..<start]) + String(text[close.upperBound...].drop { $0 == "\n" })
     }
 
     // MARK: llama.cpp

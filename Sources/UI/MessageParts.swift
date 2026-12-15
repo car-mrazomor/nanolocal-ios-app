@@ -11,6 +11,8 @@ struct MessageActions {
     var editReply: (UUID, String) -> Void = { _, _ in }
     var ask: (String) -> Void = { _ in }
     var fork: (UUID) -> Void = { _ in }
+    /// Not in a Nobody chat: a fork would be saved.
+    var canFork = true
     var menu: (MenuRequest) -> Void = { _ in }
     /// Only while nothing is running.
     var enabled = true
@@ -114,7 +116,7 @@ struct ReplyFooter: View {
 
     var body: some View {
         let p = theme.palette
-        let order = ReplyAction.order().filter { actions.enabled || $0 == .copy }
+        let order = ReplyAction.order().filter { (actions.enabled || $0 == .copy) && ($0 != .fork || actions.canFork) }
         let shown = Array(order.prefix(2)), rest = Array(order.dropFirst(2))
         HStack(spacing: 4) {
             ForEach(shown, id: \.self) { a in button(a) }
@@ -302,7 +304,7 @@ struct NodeDot: View {
     }
 }
 
-private let localToolIcons = ["web_search": "globe", "read_page": "globe", "notes": "note", "read": "file"]
+private let localToolIcons = ["web_search": "globe", "read_page": "globe", "notes": "note", "read": "file", "write": "file", "edit": "pencil", "remember": "brain", "map": "globe", "calculate": "term", "calendar": "clock", "reminders": "checklist", "contacts": "notebook", "clipboard": "copy", "timer": "bell", "schedule": "clock", "skill": "puzzle", "save_skill": "puzzle", "email_list": "mail", "email_search": "mail", "email_read": "mail", "email_folders": "mail", "email_draft": "mail", "email_send": "send", "email_tag": "mail"]
 
 /// .node: ✓ (or the spinning ring), the tool's icon, its NAME, what it was given, running/done/failed, the time while
 /// it runs, ▸; tapped: the arguments, and the Output (closed until tapped).

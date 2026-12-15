@@ -28,6 +28,10 @@ targets:
       - path: Resources/cicada
         type: folder
         buildPhase: resources
+      # the offline world map (Natural Earth, public domain): places and their outlines
+      - path: Resources/Map
+        type: folder
+        buildPhase: resources
       # nanocode's design (shared with ../nanocode/ios)
       - path: ../nanocode/ios/Nanocode/Design
         group: Design
@@ -94,3 +98,7 @@ targets:
       - sdk: Speech.framework
       - sdk: NaturalLanguage.framework
       - sdk: PDFKit.framework
+      - sdk: EventKit.framework
+      - sdk: Contacts.framework
+      - sdk: JavaScriptCore.framework
+      - sdk: BackgroundTasks.framework

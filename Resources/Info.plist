@@ -30,6 +30,16 @@
 	<string>nanolocal listens to your voice so you can talk to the model. Audio is transcribed on this iPhone and never leaves it.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>nanolocal turns your speech into a prompt using on-device speech recognition only. Nothing is sent to a server.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>When you ask, the model on this iPhone reads your events and adds new ones. Nothing leaves the phone.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>When you ask, the model on this iPhone reads your reminders and adds or completes them. Nothing leaves the phone.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>When you ask about someone, the model on this iPhone looks them up in your contacts. Nothing leaves the phone.</string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>dev.nanocode.local.answer.*</string>
+	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UILaunchScreen</key>

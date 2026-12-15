@@ -86,7 +86,19 @@ final class ChatSession: ObservableObject {
     /// reported them; 0 before the first report. Sets how much of an attached document fits.
     @Published private(set) var contextUsed = 0
     @Published var messages: [ChatMessage] = []
-    @Published var phase: Phase = .idle
+    @Published var phase: Phase = .idle {
+        didSet {
+            // a Nobody chat ended while its answer was being written: gone once the answer has stopped
+            if phase == .ready, let next = afterNobody {
+                afterNobody = nil
+                DispatchQueue.main.async { self.finishNobody(); next() }
+            }
+        }
+    }
+    /// A Nobody chat (nanocode's temporary chat, Odysseus's "Nobody"): no memory or skills, never saved or listed.
+    /// Leaving it (a new chat, another chat, its marker) ends it for good.
+    @Published private(set) var nobody = false { didSet { AgentContext.nobody = nobody; toolsSent = false } }
+    private var afterNobody: (() -> Void)?
     @Published var status = ""
     /// The last load's note for the stats line (fast mode's expert source; empty in exact mode).
     private var engineNote = ""
@@ -110,6 +122,10 @@ final class ChatSession: ObservableObject {
     }
     /// Qwen4 (TensorFold) keeps its own system message: the tools go before the chat's first question instead.
     private var toolsSent = false
+    /// Which tools the chat was last told about (web tools on, email connected): told again when that changes.
+    private var toolsSentFor = ""
+    /// This answer already started the model's context over once, after it was full.
+    private var refitted = false
     /// The pages read during one answer, shown under it.
     private var agentSources: [WebSource] = []
     /// This answer is a research: it should read pages, not only search. Nudged once if it doesn't.
@@ -121,12 +137,20 @@ final class ChatSession: ObservableObject {
     nonisolated static let readingLabel = "Reading your message"
     /// The saved chat on screen (nil until its first message).
     @Published private(set) var chatID: UUID?
+    /// A saved chat opened to read while a reply is being written in this one: shown instead of it, read-only.
+    @Published private(set) var peek: SavedChat?
+    @Published private(set) var peekMessages: [ChatMessage] = []
     private var chatCreated = Date()
     /// A saved chat's turns for the engine, handed over once it's loaded.
     private var pendingRestore: [EngineTurn]?
     /// For an engine that can't take earlier turns: a short transcript put before the next question.
     private var pendingTranscript: String?
     private var spokenChars = 0
+    /// The answer stopped because the app left the screen (iOS doesn't let it use the GPU there): how it goes on
+    /// when the app is back.
+    private var pausedForBackground = false
+    private var resume: (() -> Void)?
+    nonisolated static let continuePrompt = "(The app was in the background, which paused you.) Continue your answer exactly where it stopped, without repeating what you already wrote."
 
     private let queue = DispatchQueue(label: "tensorfold.engine.serial", qos: .userInitiated)
     private nonisolated(unsafe) var engine: ChatEngine?
@@ -447,6 +471,33 @@ final class ChatSession: ObservableObject {
         }
     }
 
+    /// After a full context: the chat before this question in short, the question, what the tools returned for it so
+    /// far (they are not run again), then `next` (the question itself, or the latest tool result).
+    private func carryOver(before index: Int, then next: String, step: Int) -> String {
+        let room = Double(contextLimit) * Self.capCharsPerToken
+        let qi = messages[..<index].lastIndex { $0.role == .user } ?? 0
+        let earlier = Self.transcript(Array(messages[..<qi]).compactMap { m -> EngineTurn? in
+            switch m.role {
+            case .user: return EngineTurn(user: true, text: m.text)
+            case .assistant:
+                let a = Self.visibleText(m.text)
+                return a.isEmpty ? nil : EngineTurn(user: false, text: a)
+            default: return nil
+            }
+        }, maxChars: Int(room * 0.15))
+        var out = earlier.isEmpty ? "" : "Earlier in this chat (in short):\n" + earlier + "\n\n"
+        guard step > 0, qi < messages.count else { return out + (out.isEmpty ? "" : "The user now says:\n") + next }
+        let q = messages[qi]
+        // the tools before the latest one (its result is `next`), each in short
+        let done = Array(messages[(qi + 1)..<index].filter { $0.role == .tool && !$0.running }.dropLast())
+        let each = Int(room * 0.15) / max(1, done.count)
+        let used = done.map { "- \($0.tool) \($0.args): " + String($0.detail.prefix(each)) }
+        out += "The user asked:\n" + (q.prompt ?? q.text)
+        if !used.isEmpty { out += "\n\nTools you already used for it (done, don't repeat them):\n" + used.joined(separator: "\n") }
+        let latest = next.count > Int(room * 0.25) ? String(next.prefix(Int(room * 0.25))) + "\n…(cut)\n</tool_response>" : next
+        return out + "\n\nThe latest tool result:\n" + latest
+    }
+
     /// The last turns that fit in `maxChars`, as lines the model can read before the next question.
     static func transcript(_ turns: [EngineTurn], maxChars: Int) -> String {
         var lines: [String] = []
@@ -465,13 +516,18 @@ final class ChatSession: ObservableObject {
 
     /// Opens a saved chat: its messages on screen, its turns handed to the engine.
     func open(_ saved: SavedChat) {
-        guard phase != .generating else { return }
-        messages = saved.messages.map {
-            ChatMessage(role: ChatMessage.Role(rawValue: $0.role) ?? .note, text: $0.text, sources: $0.sources ?? [],
-                        icon: $0.icon ?? "", summary: $0.summary ?? "", detail: $0.detail ?? "",
-                        tool: $0.tool ?? "", args: $0.args ?? "", images: $0.images ?? [], files: $0.files ?? [], prompt: $0.prompt,
-                        time: $0.time.map { Date(timeIntervalSince1970: $0) })
+        // leaving a Nobody chat ends it
+        if nobody { endNobody { self.open(saved) }; return }
+        // While a reply is being written: the chat opens to read (the reply goes on in its own); this one, back to it.
+        guard phase != .generating else {
+            if saved.id == chatID { closePeek() } else { peek = saved; peekMessages = Self.messages(of: saved) }
+            return
         }
+        peek = nil
+        peekMessages = []
+        resume = nil
+        AgentContext.freeze()
+        messages = Self.messages(of: saved)
         chatID = saved.id
         chatCreated = saved.created
         attachments = []
@@ -479,12 +535,29 @@ final class ChatSession: ObservableObject {
         if phase == .ready { applyPendingRestore() }
     }
 
+    /// Back from a chat opened to read, to the one with the reply.
+    func closePeek() {
+        peek = nil
+        peekMessages = []
+    }
+
+    static func messages(of saved: SavedChat) -> [ChatMessage] {
+        saved.messages.map {
+            ChatMessage(role: ChatMessage.Role(rawValue: $0.role) ?? .note, text: $0.text, sources: $0.sources ?? [],
+                        icon: $0.icon ?? "", summary: $0.summary ?? "", detail: $0.detail ?? "",
+                        tool: $0.tool ?? "", args: $0.args ?? "", images: $0.images ?? [], files: $0.files ?? [], prompt: $0.prompt,
+                        time: $0.time.map { Date(timeIntervalSince1970: $0) })
+        }
+    }
+
     /// A saved chat was deleted: if it's the one on screen, a new chat starts.
     func forget(_ id: UUID) {
+        if peek?.id == id { closePeek() }
         if chatID == id { chatID = nil; newChat() }
     }
 
     private func persist() {
+        guard !nobody else { return }
         guard let first = messages.first(where: { $0.role == .user }) else { return }
         if chatID == nil { chatID = UUID(); chatCreated = Date() }
         // a chat you renamed keeps its name
@@ -526,6 +599,8 @@ final class ChatSession: ObservableObject {
 
     func send(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        resume = nil
+        pausedForBackground = false
         if !attachments.isEmpty {
             sendDocument(question: text)
             return
@@ -842,7 +917,7 @@ final class ChatSession: ObservableObject {
 
     /// Fork: a copy of the chat up to this reply, opened, to try another direction.
     func fork(_ id: UUID) {
-        guard phase == .ready, let i = messages.firstIndex(where: { $0.id == id }) else { return }
+        guard phase == .ready, !nobody, let i = messages.firstIndex(where: { $0.id == id }) else { return }
         persist()
         let kept = Array(messages[...i])
         let title = (ChatStore.shared.chats.first { $0.id == chatID }?.title ?? ChatStore.title(from: kept.first { $0.role == .user }?.text ?? ""))
@@ -869,6 +944,7 @@ final class ChatSession: ObservableObject {
 
     /// The chat on screen, saved (or, emptied, deleted).
     private func persistOrForget() {
+        guard !nobody else { return }
         if messages.contains(where: { $0.role == .user }) { persist() }
         else if let id = chatID { ChatStore.shared.delete(id); chatID = nil }
     }
@@ -904,12 +980,20 @@ final class ChatSession: ObservableObject {
             researching = tools && webTools && AgentTools.wantsResearch(rawText)
             nudged = false
             pushedAnswer = false
-            if tools, gguf == nil, !toolsSent {
-                text = AgentTools.preamble(web: webTools) + "\n\n---\n\n" + text
-                toolsSent = true
-            }
+            if reuse == nil { refitted = false }
+        }
+        let toolsNow = "\(webTools) \(Mail.config != nil) \(AgentContext.toolsKey) \(AgentContext.text.hashValue)"
+        if tools, gguf == nil, !toolsSent || toolsSentFor != toolsNow {
+            text = AgentTools.preamble(web: webTools, compact: AgentContext.compact(contextLimit)) + "\n\n---\n\n" + text
+            toolsSent = true
+            toolsSentFor = toolsNow
         }
         EventLog.add("turn start, prompt \(text.count) chars, message \(index), step \(step)")
+        let expected = Double(max(replyLimit, 1) * 4)
+        AnswerBackground.shared.began(progress: { [weak self] in
+            guard let self, index < self.messages.count else { return 0 }
+            return min(0.95, Double(self.messages[index].text.count) / expected)
+        }, stop: { [weak self] in self?.pauseForBackground() })
         if step == 0, autochatPrompt() == nil || Self.voiceTest { onTurnStart?() }
 
         let flag = existing ?? StopFlag()
@@ -980,12 +1064,43 @@ final class ChatSession: ObservableObject {
                     self.runTurn(prompt: AgentTools.answerNow, reuse: self.messages.count - 1, flag: flag, step: step + 1)
                     return
                 }
+                // The context is full: once, the model starts over with the chat in short (and what the tools gave
+                // so far in this answer), and goes on from there.
+                if stats.rc != 0, stats.errorName == "ContextFull", !self.refitted, !stopped, index < self.messages.count {
+                    self.refitted = true
+                    self.messages[index].text = ""
+                    let carry = self.carryOver(before: index, then: rawText, step: step)
+                    EventLog.add("context full: starting over in short, step \(step)")
+                    self.typingLabel = "Thinking"
+                    self.contextUsed = 0
+                    self.toolsSent = false
+                    self.pendingTranscript = nil
+                    self.queue.async {
+                        try? eng.reset()
+                        DispatchQueue.main.async {
+                            self.runTurn(prompt: carry, reuse: index, flag: flag, step: step)
+                        }
+                    }
+                    return
+                }
                 if step > 0, stats.rc == 0, index < self.messages.count, !self.agentSources.isEmpty {
                     self.messages[index].sources = self.agentSources
                 }
                 self.stopFlag = nil
                 self.phase = .ready
                 self.typingLabel = Self.readingLabel
+                // Paused by the app leaving the screen: it goes on when the app is back.
+                if stopped, stats.rc == 0, self.pausedForBackground, index < self.messages.count {
+                    self.pausedForBackground = false
+                    AnswerBackground.shared.ended()
+                    EventLog.add("paused in the background, message \(index)")
+                    if ReplyText.thinking(self.messages[index].text)?.open == true { self.messages[index].text = "" }
+                    self.resume = { [weak self] in
+                        self?.runTurn(prompt: Self.continuePrompt, reuse: index, step: step + 1)
+                    }
+                    if !isAutochat { self.persist() }
+                    return
+                }
                 self.onAssistantDone?()
                 EventLog.add("turn end, rc \(stats.rc) \(stats.errorName), prefill \(stats.promptTokens) tok" + String(format: " %.2f s, decode ", stats.prefillSeconds) + "\(stats.generatedTokens) tok" + String(format: " %.1f tok/s, stopped ", stats.decodeTokPerSec) + "\(stopped)")
                 // A stopped answer says so: a turn that ends after a word or two must not look like a hang.
@@ -1000,6 +1115,11 @@ final class ChatSession: ObservableObject {
                     self.messages.append(ChatMessage(role: .note, text: why))
                 }
                 if !isAutochat { self.persist() }
+                AnswerBackground.shared.ended()
+                if !isAutochat, !stopped, stats.rc == 0, UIApplication.shared.applicationState != .active, index < self.messages.count {
+                    // a Nobody chat's words don't go into a notification (the lock screen, the list of notifications)
+                    Notifier.answerReady(self.nobody ? "" : Self.visibleText(self.messages[index].text), chat: self.nobody ? nil : self.chatID)
+                }
                 self.status = String(
                     format: "prefill %d tok %.1f tok/s · decode %d tok %.1f tok/s · ctx %d · peak %@",
                     stats.promptTokens, stats.prefillTokPerSec,
@@ -1062,7 +1182,23 @@ final class ChatSession: ObservableObject {
             messages[rowIndex].detail = outcome.detail
             if let s = outcome.source, !agentSources.contains(s) { agentSources.append(s) }
             EventLog.add("tool \(call.name) step \(step + 1): \(outcome.summary)")
+            if flag.isStopped, pausedForBackground {
+                // the tool ran; the model reads its result when the app is back
+                pausedForBackground = false
+                stopFlag = nil
+                phase = .ready
+                AnswerBackground.shared.ended()
+                messages.append(ChatMessage(role: .assistant, text: ""))
+                let next = messages.count - 1
+                let response = outcome.response
+                resume = { [weak self] in
+                    self?.runTurn(prompt: "<tool_response>\n" + response + "\n</tool_response>", reuse: next, step: step + 1)
+                }
+                persist()
+                return
+            }
             if flag.isStopped {
+                AnswerBackground.shared.ended()
                 stopFlag = nil
                 phase = .ready
                 typingLabel = Self.readingLabel
@@ -1095,7 +1231,60 @@ final class ChatSession: ObservableObject {
         return true
     }
 
+    /// The app is leaving the screen: an answer being written pauses (unless iOS lets it go on in the background).
+    func appLeaving() {
+        guard phase == .generating, stopFlag != nil, !AnswerBackground.shared.continuing else { return }
+        pauseForBackground()
+    }
+
+    private func pauseForBackground() {
+        guard let flag = stopFlag, !flag.isStopped else { return }
+        pausedForBackground = true
+        flag.isStopped = true
+    }
+
+    /// Back on screen: a paused answer goes on.
+    func appBack() {
+        guard let r = resume, phase == .ready, peek == nil else { return }
+        resume = nil
+        EventLog.add("back on screen: the answer goes on")
+        r()
+    }
+
+    /// Starts a Nobody chat: from the welcome screen, on an empty chat.
+    func startNobody() {
+        guard !nobody, messages.isEmpty, peek == nil, phase != .generating else { return }
+        nobody = true
+        AgentContext.freeze()
+    }
+
+    /// Ends the Nobody chat: it's gone for good (an answer still being written is stopped first). Then `next`.
+    func endNobody(then next: @escaping () -> Void = {}) {
+        guard nobody else { next(); return }
+        if phase == .generating, let flag = stopFlag {
+            afterNobody = next
+            resume = nil
+            flag.isStopped = true
+            return
+        }
+        finishNobody()
+        next()
+    }
+
+    private func finishNobody() {
+        nobody = false
+        resume = nil
+        pausedForBackground = false
+        newChat()
+    }
+
     func newChat() {
+        // not while a reply is written: it would be saved as another chat
+        guard phase != .generating else { return }
+        if nobody { nobody = false }
+        resume = nil
+        AgentContext.freeze()
+        closePeek()
         chatID = nil
         toolsSent = false
         pendingRestore = nil

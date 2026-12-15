@@ -12,7 +12,7 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
     let family: ModelFamily = .qwen4
     private(set) var isLoaded = false
     private var used = 0
-    private let contextLimit = 32768
+    private let contextLimit = Int(ProcessInfo.processInfo.environment["TF_SIM_STANDIN_CONTEXT"] ?? "") ?? 32768
 
     func load(config: EngineConfig) throws -> TurnStats {
         isLoaded = true
@@ -41,8 +41,24 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
         } else if prompt.contains("so it was read in") {
             toolReply = "**Read all of it.** (simulator stand-in: on an iPhone the model answers from the notes of every part here.)"
         }
-        if prompt.contains("<tool_response>") && prompt.contains("updated:") {
+        if prompt.contains("Continue your answer exactly where it stopped") {
+            toolReply = " …and here the answer goes on after the pause."
+        } else if prompt.contains("<tool_response>") && prompt.contains("wrote report.pdf") {
+            toolReply = "Here's **report.pdf**: two pages with the summary, a table of the numbers and the next steps."
+        } else if prompt.contains("<tool_response>") && prompt.contains("wrote prices.csv") {
+            toolReply = "Done: **prices.csv** has the three items with their prices."
+        } else if prompt.contains("<tool_response>") && prompt.contains("edited prices.csv") {
+            toolReply = "Changed: the milk is 1.29 now."
+        } else if prompt.contains("<tool_response>") && prompt.contains("not sent yet") {
+            toolReply = "Your email to Bob is ready in the chat: check it and send it when you're happy."
+        } else if prompt.contains("<tool_response>") && prompt.contains("<email-content") {
+            toolReply = "Ana asks whether you're free for **lunch tomorrow at 12**."
+        } else if prompt.contains("<tool_response>") && prompt.contains("updated:") {
             toolReply = "Done: **eggs** are on your *Shopping* list now."
+        } else if prompt.contains("<tool_response>"), let r = prompt.range(of: "<tool_response>\n"), !prompt.contains("Results for"), !prompt.contains("http") {
+            // the phone's tools: the answer quotes what the tool gave
+            let body = prompt[r.upperBound...].components(separatedBy: "\n</tool_response>").first ?? ""
+            toolReply = "**Tool said:** " + (body.components(separatedBy: "\n").first ?? "")
         } else if prompt.contains("<tool_response>") {
             if prompt.contains("Results for"), let r = prompt.range(of: #"https?://[^\s]+"#, options: .regularExpression) {
                 toolReply = "<think>\nThe first result looks useful; let me read it.\n</think>\n\n<tool_call>\n{\"name\": \"read_page\", \"arguments\": {\"url\": \"\(prompt[r])\"}}\n</tool_call>"
@@ -51,6 +67,20 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
             }
         } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("shopping list") {
             toolReply = "<tool_call>\n{\"name\": \"notes\", \"arguments\": {\"action\": \"append\", \"note\": \"Shopping\", \"content\": \"- [ ] eggs\"}}\n</tool_call>"
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("make a pdf") {
+            toolReply = "<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"report.pdf\", \"content\": \"# Quarterly report\\n\\nSales went **up 12%** this quarter, mostly from *new customers*.\\n\\n## Numbers\\n\\n| Month | Sales | Change |\\n|---|---|---|\\n| July | 1,200 | +4% |\\n| August | 1,350 | +12% |\\n| September | 1,510 | +12% |\\n\\n## Next steps\\n\\n1. Hire one more person\\n2. Try the new ads\\n   - on Instagram\\n   - on YouTube\\n3. Check again in January\\n\\n- [x] Q3 done\\n- [ ] Q4 plan\\n\\n> Keep it simple.\\n\\n```\\ntotal = 4060\\n```\\n\\nMore at [the site](https://example.com).\"}}\n</tool_call>"
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("make a csv") {
+            toolReply = "<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"prices.csv\", \"content\": \"item,price\\nmilk,1.19\\nbread,2.40\\ncoffee,6.99\\n\"}}\n</tool_call>"
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("milk costs more") {
+            toolReply = "<tool_call>\n{\"name\": \"edit\", \"arguments\": {\"path\": \"prices.csv\", \"old\": \"milk,1.19\", \"new\": \"milk,1.29\"}}\n</tool_call>"
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("email the report") {
+            toolReply = "<tool_call>\n{\"name\": \"email_send\", \"arguments\": {\"to\": \"bob@example.com\", \"subject\": \"Quarterly report\", \"body\": \"Hi Bob,\\n\\nHere's the report.\\n\\nBest\", \"attachments\": [\"report.pdf\", \"prices.csv\"]}}\n</tool_call>"
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("email bob") {
+            toolReply = "<tool_call>\n{\"name\": \"email_send\", \"arguments\": {\"to\": \"bob@example.com\", \"subject\": \"Lunch on Friday\", \"body\": \"Hi Bob,\\n\\nAre you free for lunch on Friday?\\n\\nBest\"}}\n</tool_call>"
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("read my email") {
+            toolReply = "<tool_call>\n{\"name\": \"email_read\", \"arguments\": {\"uid\": 1, \"folder\": \"INBOX\"}}\n</tool_call>"
+        } else if let last = prompt.components(separatedBy: "---").last, let call = Self.agentCall(last.lowercased()) {
+            toolReply = "<tool_call>\n" + call + "\n</tool_call>"
         } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("research") {
             let q = last.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60)
             toolReply = "<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"\(q)\"}}\n</tool_call>"
@@ -65,11 +95,51 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
             let j = reply.index(i, offsetBy: 6, limitedBy: reply.endIndex) ?? reply.endIndex
             if onToken(String(reply[i..<j])) { break }      // true: stopped
             i = j
-            Thread.sleep(forTimeInterval: 0.03)
+            Thread.sleep(forTimeInterval: Double(ProcessInfo.processInfo.environment["TF_SIM_STANDIN_DELAY"] ?? "") ?? 0.03)
         }
         let generated = reply.count / 4
         used += promptTokens + generated
         return TurnStats(rc: 0, promptTokens: promptTokens, generatedTokens: generated, contextTokens: used)
+    }
+
+    /// The phone's tools, for trying them: a phrase in the question, the call the model would make.
+    private static func agentCall(_ q: String) -> String? {
+        func at(_ days: Int, _ h: Int, _ m: Int = 0) -> String {
+            let d = Calendar.current.date(bySettingHour: h, minute: m, second: 0, of: Date().addingTimeInterval(Double(days) * 86400))!
+            return isoLocal(d)
+        }
+        func json(_ name: String, _ a: [String: Any]) -> String {
+            let d = try! JSONSerialization.data(withJSONObject: ["name": name, "arguments": a], options: [.sortedKeys])
+            return String(decoding: d, as: UTF8.self)
+        }
+        let map: [(String, () -> String)] = [
+            ("where is china", { json("map", ["place": "China"]) }),
+            ("show texas", { json("map", ["place": "Texas"]) }),
+            ("where is paris", { json("map", ["place": "Paris"]) }),
+            ("show the sahara", { json("map", ["place": "Sahara"]) }),
+            ("where is atlantis", { json("map", ["place": "Atlantis"]) }),
+            ("where is fiji", { json("map", ["place": "Fiji"]) }),
+            ("remember that", { json("remember", ["fact": "The user's daughter is Mia (7)"]) }),
+            ("forget mia", { json("remember", ["fact": "The user's daughter is Mia (7)", "forget": true]) }),
+            ("15% of", { json("calculate", ["code": "(1299 * 0.15).toFixed(2)"]) }),
+            ("loop forever", { json("calculate", ["code": "while (true) {}"]) }),
+            ("days until", { json("calculate", ["code": "console.log('days:'); Math.round((new Date('2027-01-01') - new Date('2026-12-15')) / 864e5)"]) }),
+            ("load the calendar", { json("more_tools", ["names": ["calendar"]]) }),
+            ("my calendar", { json("calendar", ["action": "list"]) }),
+            ("add dentist", { json("calendar", ["action": "add", "title": "Dentist", "from": at(1, 10), "location": "Main St 4"]) }),
+            ("remind me to buy", { json("reminders", ["action": "add", "title": "Buy flowers", "due": at(1, 9)]) }),
+            ("my reminders", { json("reminders", ["action": "list"]) }),
+            ("set a timer", { json("timer", ["action": "set", "minutes": 10, "text": "Pasta is ready"]) }),
+            ("quick timer", { json("timer", ["action": "set", "minutes": 0.1, "text": "Tea is ready"]) }),
+            ("every morning", { json("schedule", ["action": "add", "task": "Give me a daily brief", "at": at(1, 8), "repeat": "daily"]) }),
+            ("in a minute run", { json("schedule", ["action": "add", "task": "Where is China?", "at": isoLocal(Date().addingTimeInterval(65)), "repeat": "none"]) }),
+            ("phone number of kate", { json("contacts", ["query": "Kate"]) }),
+            ("what did i copy", { json("clipboard", ["action": "read"]) }),
+            ("copy the address", { json("clipboard", ["action": "copy", "text": "Main St 4, Springfield"]) }),
+            ("plan a trip", { json("skill", ["name": "trip-planner"]) }),
+            ("save a skill", { json("save_skill", ["name": "Weekly Review", "description": "a review of my week", "instructions": "1. calendar list for the last 7 days\n2. Summarize."]) }),
+        ]
+        return map.first { q.contains($0.0) }?.1()
     }
 
     func reset() throws { used = 0 }

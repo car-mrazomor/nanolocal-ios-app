@@ -22,15 +22,13 @@ struct LocalSidebar: View {
     var body: some View {
         let p = theme.palette
         VStack(spacing: 0) {
-            // .side-head: ☰ and the brand
+            // .side-head: the brand, on the left (the sidebar closes with a swipe or a tap beside it)
             HStack(spacing: 8) {
-                Button { close() } label: { Icon("menu", size: 18, color: p.hamburger.color).frame(width: 32, height: 32) }
-                    .buttonStyle(.plain)
-                Spacer()
                 Image(uiImage: LocalLook.logo(theme)).resizable().interpolation(.high).scaledToFit().frame(height: 14)
                 Text("nanolocal").font(theme.rem(1, .semibold)).foregroundStyle(p.brand.color).lineLimit(1)
+                Spacer()
             }
-            .padding(.leading, 4).padding(.trailing, 12).padding(.top, 8).frame(height: 44)
+            .padding(.leading, 16).padding(.trailing, 12).padding(.top, 8).frame(height: 44)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     nav("New Chat", "plus") { newChat(); close() }
@@ -38,6 +36,8 @@ struct LocalSidebar: View {
                     // Notes with the other things to go to (the Tools heading went with Models, Theme, App icon)
                     nav("Notes", "note") { notes.openPane(); close() }
                         .overlay(alignment: .topTrailing) { if notes.notes.fired { FiredDot().padding(.top, 8).padding(.trailing, 10) } }
+                    nav("Email", "mail") { MailHost.shared.openPane(); close() }
+                    nav("Files", "folder") { window = .files; close() }
                     section("Chats", "chat", open: $chatsOpen)
                     if chatsOpen { sessions }
                 }
@@ -134,8 +134,8 @@ struct LocalSidebar: View {
     // .session: the model's mark, "title · model", the ⌄ for its menu
     private func sessionRow(_ c: SavedChat) -> some View {
         let p = theme.palette
-        let active = c.id == chat.chatID
-        let running = active && chat.phase == .generating
+        let active = c.id == (chat.peek?.id ?? chat.chatID)
+        let running = c.id == chat.chatID && chat.phase == .generating
         let title = (c.title.isEmpty ? "untitled" : c.title) + (running ? " · answering…" : c.model.isEmpty ? "" : " · " + shortModel(c.model))
         return HStack(spacing: 6) {
             if let logo = Icons.provider(for: c.model) ?? Icons.provider(for: "qwen") {

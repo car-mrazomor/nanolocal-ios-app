@@ -1,7 +1,37 @@
 import SwiftUI
 import AVFoundation
 
-enum LocalWindow: Equatable { case settings, theme, chats, appIcon }
+enum LocalWindow: Equatable {
+    case settings, theme, chats, appIcon, files, tools, memory, skills, scheduled
+
+    var icon: String {
+        switch self {
+        case .theme: return "palette"
+        case .chats: return "chat"
+        case .appIcon: return "image"
+        case .files: return "folder"
+        case .tools: return "tools"
+        case .memory: return "brain"
+        case .skills: return "puzzle"
+        case .scheduled: return "clock"
+        case .settings: return "gear"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .theme: return "Theme"
+        case .chats: return "Chats"
+        case .appIcon: return "App icon"
+        case .files: return "Files"
+        case .tools: return "Tools"
+        case .memory: return "Memory"
+        case .skills: return "Skills"
+        case .scheduled: return "Scheduled"
+        case .settings: return "Settings"
+        }
+    }
+}
 
 /// .modal-wrap + .theme-win, as nanocode's windows: the backdrop, var(--bg), 1px border, radius 10, the title in red
 /// and ×.
@@ -9,6 +39,8 @@ struct LocalWindowHost<Content: View>: View {
     @Environment(ThemeStore.self) private var theme
     let window: LocalWindow
     let close: () -> Void
+    /// Opened from Settings: ‹ goes back there.
+    var back: (() -> Void)? = nil
     @ViewBuilder var content: Content
     @State private var shown = false
 
@@ -19,8 +51,16 @@ struct LocalWindowHost<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     HStack(spacing: 6) {
-                        Icon(window == .theme ? "palette" : window == .chats ? "chat" : window == .appIcon ? "image" : "gear", size: 14, color: p.red.color)
-                        Text(window == .theme ? "Theme" : window == .chats ? "Chats" : window == .appIcon ? "App icon" : "Settings").font(theme.font(14, .semibold)).foregroundStyle(p.red.color)
+                        if let back {
+                            Button(action: back) {
+                                Icon("back", size: 14, color: p.fg.alpha(0.7).color).frame(width: 28, height: 28).contentShape(Rectangle())
+                            }
+                            .buttonStyle(HoverTint(radius: 6))
+                            .accessibilityLabel("Back to Settings")
+                            .padding(.leading, -6)
+                        }
+                        Icon(window.icon, size: 14, color: p.red.color)
+                        Text(window.title).font(theme.font(14, .semibold)).foregroundStyle(p.red.color)
                     }
                     Spacer()
                     Button(action: close) { Icon("x", size: 14, color: p.fg.alpha(0.58).color).frame(width: 28, height: 28) }
@@ -49,7 +89,7 @@ struct LocalSettings: View {
     @AppStorage(ToolLook.key) private var toolLook = "nanocode"
     @AppStorage(LocalTheme.randomKey) private var randomTheme = false
     @ObservedObject var voice: VoiceChat
-    enum Next { case theme, appIcon, models, acknowledgements, check, lastCheck }
+    enum Next { case theme, appIcon, models, acknowledgements, check, lastCheck, email, emailSetup, tools, memory, skills, scheduled }
     let open: (Next) -> Void
 
     var body: some View {
@@ -132,6 +172,31 @@ struct LocalSettings: View {
                     .padding(.vertical, 4)
                     }
                     toggle("Web tools", "The model searches the web and reads pages by itself when a question needs it (ask for deep research for a report with sources). Off: nothing leaves the phone.", $chat.webTools)
+                }
+                section("Agent") {
+                    Text("Tools the model uses on its own, all on this iPhone: your notes, files, a map, a calculator, your calendar, reminders and contacts, timers and scheduled tasks. It remembers what you tell it, and follows skills for kinds of tasks.")
+                        .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color).fixedSize(horizontal: false, vertical: true)
+                    FlowRow(spacing: 8) {
+                        Button("Tools…") { open(.tools) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                        Button("Memory…") { open(.memory) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                        Button("Skills…") { open(.skills) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                        Button("Scheduled…") { open(.scheduled) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                    }
+                    .padding(.top, 6)
+                }
+                section("Email") {
+                    let cfg = Mail.config
+                    Text(cfg.map { "Connected as \($0.address). The model can read, search, sort and draft your email; anything it writes to send waits in the chat for you." }
+                         ?? "Connect your mailbox (Gmail, iCloud, Outlook, Yahoo, Fastmail or any IMAP/SMTP server) to read and write email here, and to let the model help with it.")
+                        .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color).fixedSize(horizontal: false, vertical: true)
+                    FlowRow(spacing: 8) {
+                        if cfg != nil {
+                            Button("Open Email") { open(.email) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                            Button("Email settings") { open(.emailSetup) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                        } else {
+                            Button("Connect email") { open(.emailSetup) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13, primary: true))
+                        }
+                    }
                 }
                 section("Voice") {
                     toggle("Speak answers aloud", "After a spoken question the mic opens again by itself, until you're quiet for 10 seconds.", $voice.speakAnswers)

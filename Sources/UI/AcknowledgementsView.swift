@@ -66,6 +66,12 @@ struct AcknowledgementsView: View {
                             }
                             .buttonStyle(.plain)
                         }
+                        TFCard(title: "Natural Earth") {
+                            Text("The offline map (countries, states and provinces, cities, regions and seas) is made from Natural Earth data, naturalearthdata.com, which is in the public domain.")
+                                .font(TFTheme.font(13))
+                                .foregroundStyle(TFTheme.textSoft)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         ForEach(downloads.manifests, id: \.family) { manifest in
                             ModelCreditsCard(manifest: manifest)
                         }
