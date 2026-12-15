@@ -22,6 +22,10 @@ struct ChatScreen: View {
     @State private var showCheck = false
     /// The window, sheet or Email open now came from Settings: closing it goes back there.
     @State private var fromSettings = false
+    /// How far the chat is scrolled up from its end (nanocode's #scrollBtn and `pinned`).
+    @State private var spot = ScrollSpot()
+    @State private var showDown = false
+    @State private var downTick = 0
     @State private var showFileImporter = false
     @State private var showPhotos = false
     @State private var photos: [PhotosPickerItem] = []
@@ -331,20 +335,45 @@ struct ChatScreen: View {
                         .frame(minHeight: geo.size.height) }
                         .scrollDismissesKeyboard(.interactively)
                 } else {
-                    messages(maxW)
+                    messages(maxW, height: geo.size.height)
                         .environment(\.openAttachment) { url in MediaGallery.show(galleryItems, at: url) }
                 }
             }
             if let peek = chat.peek {
                 PeekBar(chat: chat, saved: peek).padding(.horizontal, 16)
+                    .overlay(alignment: .topTrailing) { downButton.padding(.trailing, 16) }
             } else {
                 StatusLine(chat: chat)
                 LocalComposer(chat: chat, voice: voice, input: $input, focused: $focused, readingDocument: readingDocument,
                               photos: { showPhotos = true }, files: { showFileImporter = true },
                               pasteImage: pasteImage, send: send, toast: { notes.toast($0) })
+                    .overlay(alignment: .topTrailing) { downButton }
                     .padding(.horizontal, 16)       // main's padding: the box as wide as the page's
             }
         }
+    }
+
+    /// #scrollBtn: scrolled up more than 160 from the end, a button 16 above the message box (8 in from its right)
+    /// takes you back; while an answer is written a red arc turns round it.
+    private var downButton: some View {
+        let p = theme.palette
+        let on = showDown && !shown.isEmpty && window == nil
+        return Button { downTick += 1 } label: {
+            Icon("down", size: 12, color: p.fg.color, strokeWidth: 2.5)
+                .frame(width: 36, height: 36)
+                .background(p.panel.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.border.color))
+                .overlay { if chat.phase == .generating { DownSpinner(color: p.red.color) } }
+                .shadow(color: .black.opacity(0.3), radius: 7, y: 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Scroll to bottom")
+        .padding(.trailing, 8)
+        .offset(y: -(36 + 16) + (on ? 0 : 20))
+        .opacity(on ? 1 : 0)
+        .allowsHitTesting(on)
+        .animation(.easeOut(duration: 0.2), value: on)
     }
 
     private func setSide(_ open: Bool) {
@@ -453,9 +482,16 @@ struct ChatScreen: View {
     /// The messages on screen: the chat, or a saved one opened to read while the chat's reply is written.
     private var shown: [ChatMessage] { chat.peek == nil ? chat.messages : chat.peekMessages }
 
-    private func messages(_ maxW: CGFloat) -> some View {
+    private func messages(_ maxW: CGFloat, height: CGFloat) -> some View {
         ScrollViewReader { proxy in
             ScrollView { messageList(maxW) }
+                .coordinateSpace(name: "chatScroll")
+                // where the end is: nanocode's scroll listener (pinned = within 80, the button past 160)
+                .onPreferenceChange(ChatEndY.self) { y in
+                    let from = max(0, y - height)
+                    spot.fromBottom = from
+                    if (from > 160) != showDown { showDown = from > 160 }
+                }
                 .scrollDismissesKeyboard(.interactively)
                 // nanocode's #chat mask: messages fade out over the last 14px above the composer, as they scroll under it
                 .mask {
@@ -464,7 +500,7 @@ struct ChatScreen: View {
                         LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14)
                     }
                 }
-                .modifier(StickToEnd(proxy: proxy, chat: chat))
+                .modifier(StickToEnd(proxy: proxy, chat: chat, spot: spot, tick: downTick))
         }
     }
 
@@ -493,6 +529,7 @@ struct ChatScreen: View {
                 }
             }
             Color.clear.frame(height: 16).id("end")
+                .background { GeometryReader { g in Color.clear.preference(key: ChatEndY.self, value: g.frame(in: .named("chatScroll")).maxY) } }
         }
         // as nanocode's page on a phone: main's 16 on each side, then #chat's 12 on the right (the messages' own 8
         // margin is in their rows)
@@ -1349,27 +1386,64 @@ private struct PeekBar: View {
 
 /// The chat keeps to its newest message: when a chat opens, as a reply streams, when one is done (its buttons come
 /// in under it and the status line changes after the last word), and when the room for it gets smaller.
+/// How far the chat is from its end, read while scrolling (not state: it changes every frame).
+final class ScrollSpot {
+    var fromBottom: CGFloat = 0
+    /// nanocode's stick(): within 80 of the end, the chat follows what's written.
+    var pinned: Bool { fromBottom < 80 }
+}
+
+/// The y of the chat's end in the scroll view.
+private struct ChatEndY: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+/// The red arc round the scroll button while an answer is written (#scrollBtn.working::after).
+private struct DownSpinner: View {
+    let color: Color
+    @State private var turn = false
+    var body: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .trim(from: 0, to: 0.5)
+            .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .padding(-1)
+            .rotationEffect(.degrees(turn ? 360 : 0))
+            .onAppear { withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) { turn = true } }
+            .allowsHitTesting(false)
+    }
+}
+
 private struct StickToEnd: ViewModifier {
     let proxy: ScrollViewProxy
     @ObservedObject var chat: ChatSession
+    let spot: ScrollSpot
+    /// The scroll button was tapped.
+    let tick: Int
 
     func body(content: Content) -> some View {
         content
             .onAppear { DispatchQueue.main.async { end() } }
             .onChange(of: chat.chatID) { _, _ in DispatchQueue.main.async { end() } }
             .onChange(of: chat.peek?.id) { _, _ in DispatchQueue.main.async { end() } }
+            .onChange(of: tick) { _, _ in end() }
+            // the reply is followed only while you're at the end (scrolled up to read, it stays there, as the page);
             // a chat opened to read stays where it's scrolled while the reply goes on in the other
-            .onChange(of: chat.messages.last?.text) { _, _ in if chat.peek == nil { end() } }
-            .onChange(of: chat.messages.count) { _, _ in if chat.peek == nil { end(animated: true) } }
+            .onChange(of: chat.messages.last?.text) { _, _ in if chat.peek == nil, spot.pinned { end() } }
+            .onChange(of: chat.messages.count) { old, new in
+                // your own message always brings you to the end
+                let yours = new > old && chat.messages[max(0, min(old, new))..<new].contains { $0.role == .user }
+                if chat.peek == nil, spot.pinned || yours { end(animated: true) }
+            }
             .onChange(of: chat.phase) { old, new in
-                guard old == .generating, new != .generating, chat.peek == nil else { return }
+                guard old == .generating, new != .generating, chat.peek == nil, spot.pinned else { return }
                 for delay in [0.0, 0.12, 0.35] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { end(animated: true) }
                 }
             }
             .background {
                 GeometryReader { g in
-                    Color.clear.onChange(of: g.size.height) { old, new in if new < old - 0.5 { end() } }
+                    Color.clear.onChange(of: g.size.height) { old, new in if new < old - 0.5, spot.pinned { end() } }
                 }
             }
     }
