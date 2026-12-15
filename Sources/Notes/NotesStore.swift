@@ -1,6 +1,6 @@
 import SwiftUI
 import Observation
-import UserNotifications
+@preconcurrency import UserNotifications
 
 // nanocode's notes (nanokit/notes.py and the iOS app's Notes/NotesStore.swift), kept on this iPhone: the notes in
 // Application Support/notes/notes.json, their pictures next to it in files/. The same cards, checklists, colors,
@@ -24,6 +24,23 @@ struct Note: Identifiable, Equatable, Codable {
     var updatedAt: Double = Date().timeIntervalSince1970
 
     init(id: String = Note.newID()) { self.id = id }
+
+    /// Every field but the id may be missing (an older or newer file): the default then, never a lost note.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        content = (try? c.decodeIfPresent(String.self, forKey: .content)) ?? ""
+        color = (try? c.decodeIfPresent(String.self, forKey: .color)) ?? ""
+        pinned = (try? c.decodeIfPresent(Bool.self, forKey: .pinned)) ?? false
+        archived = (try? c.decodeIfPresent(Bool.self, forKey: .archived)) ?? false
+        dueDate = try? c.decodeIfPresent(String.self, forKey: .dueDate)
+        repeatRule = (try? c.decodeIfPresent(String.self, forKey: .repeatRule)) ?? "none"
+        images = (try? c.decodeIfPresent([String].self, forKey: .images)) ?? []
+        sortOrder = (try? c.decodeIfPresent(Double.self, forKey: .sortOrder)) ?? 0
+        createdAt = (try? c.decodeIfPresent(Double.self, forKey: .createdAt)) ?? Date().timeIntervalSince1970
+        updatedAt = (try? c.decodeIfPresent(Double.self, forKey: .updatedAt)) ?? createdAt
+    }
 
     static func newID() -> String { String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(8)) }
 
@@ -70,7 +87,9 @@ func parseISO(_ s: String) -> Date? {
     // no offset ("2026-12-13T18:00:00"): this phone's time
     let l = DateFormatter()
     l.locale = Locale(identifier: "en_US_POSIX")
-    for fmt in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
+    // with an offset but no seconds ("2026-12-16T15:00+01:00", "…15:00Z"), then without an offset: this phone's time
+    for fmt in ["yyyy-MM-dd'T'HH:mmXXXXX", "yyyy-MM-dd HH:mmXXXXX",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
         l.dateFormat = fmt
         if let d = l.date(from: s) { return d }
     }
@@ -143,7 +162,14 @@ final class NotesStore {
     init() { load() }
 
     func load() {
-        if let data = try? Data(contentsOf: Self.file), let notes = try? JSONDecoder().decode([Note].self, from: data) { list = notes }
+        if let data = try? Data(contentsOf: Self.file) {
+            if let notes = try? JSONDecoder().decode([Note].self, from: data) { list = notes }
+            else {
+                // unreadable: kept aside, so saving a new note never writes over them
+                let keep = Self.folder.appendingPathComponent("notes-unreadable-\(Int(Date().timeIntervalSince1970)).json")
+                try? FileManager.default.copyItem(at: Self.file, to: keep)
+            }
+        }
         sort()
         loaded = true
     }
@@ -291,17 +317,19 @@ final class NotesStore {
     func scheduleReminders() {
         let center = UNUserNotificationCenter.current()
         let upcoming = list.filter { !$0.archived && ($0.due ?? .distantPast) > Date() }
+        var skip = upcoming.isEmpty
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["NANOCODE_DEV_NO_NOTIFY"] != nil { skip = true }
+        #endif
+        let add = skip ? [] : upcoming
+        // the old ones go first, then the new ones are set (one after the other: callbacks come in any order)
         center.getPendingNotificationRequests { pending in
             let ours = pending.map(\.identifier).filter { $0.hasPrefix("note.") }
             center.removePendingNotificationRequests(withIdentifiers: ours)
-        }
-        guard !upcoming.isEmpty else { return }
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["NANOCODE_DEV_NO_NOTIFY"] != nil { return }
-        #endif
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
+            guard !add.isEmpty else { return }
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
             guard ok else { return }
-            for n in upcoming {
+            for n in add {
                 guard let due = n.due else { continue }
                 let c = UNMutableNotificationContent()
                 c.title = n.title.isEmpty ? "Reminder" : n.title
@@ -310,6 +338,7 @@ final class NotesStore {
                 let when = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: due)
                 center.add(UNNotificationRequest(identifier: "note." + n.id, content: c,
                                                  trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false)))
+            }
             }
         }
     }

@@ -30,9 +30,12 @@ struct RememberIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        Memory.shared.add(fact)
+        guard ToolGroup.memory.on else {
+            return .result(dialog: "Memory is turned off in nanolocal. Turn it on in Settings, Agent, Memory.")
+        }
+        let added = Memory.shared.add(fact)
         AgentContext.freeze()
-        return .result(dialog: "I'll remember that.")
+        return .result(dialog: added ? "I'll remember that." : "I already remember that.")
     }
 }
 

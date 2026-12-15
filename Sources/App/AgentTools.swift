@@ -139,12 +139,15 @@ enum AgentTools {
         }
         switch call.name {
         case "notes":
-            let action = call.arguments["action"] as? String ?? ""
+            let action = NotesStore.normalized(call.arguments).action
             do {
                 let text = try await MainActor.run { try NotesStore.shared.runTool(call.arguments) }
                 let first = text.components(separatedBy: "\n").first ?? ""
                 let summary = ["add": "Added", "append": "Updated", "check": "Updated", "update": "Updated", "archive": "Archived"][action]
-                    ?? (first.hasPrefix("no ") ? first : "\(text.components(separatedBy: "\n").filter { $0.hasPrefix("- [") }.count) notes")
+                    ?? (first.hasPrefix("no ") ? first : {
+                        let n = text.components(separatedBy: "\n").filter { $0.hasPrefix("- [") }.count
+                        return n == 1 ? "1 note" : "\(n) notes"
+                    }())
                 let now = isoLocal(Date())
                 return Outcome(summary: action == "read" ? "Read" : summary, detail: text,
                                response: text + "\n\n(now: \(now))", source: nil)
@@ -237,14 +240,14 @@ enum AgentTools {
         case "web_search": return ("search", "Search", call.query)
         case "read_page": return ("globe", "Read", URL(string: call.url)?.host?.replacingOccurrences(of: "www.", with: "") ?? call.url)
         case "notes":
-            let action = call.arguments["action"] as? String ?? ""
+            let action = NotesStore.normalized(call.arguments).action
             let what = (call.arguments["note"] as? String) ?? (call.arguments["title"] as? String) ?? (call.arguments["query"] as? String) ?? ""
             return ("note", "Notes", action + (what.isEmpty ? "" : " · " + what))
         case "read": return ("file", "Read", call.arguments["path"] as? String ?? "")
         case "write": return ("file", "Write", call.arguments["path"] as? String ?? "")
         case "edit": return ("pencil", "Edit", call.arguments["path"] as? String ?? "")
         case "remember": return ("brain", (call.arguments["forget"] as? Bool ?? false) ? "Forget" : "Remember", call.arguments["fact"] as? String ?? "")
-        case "map": return ("globe", "Map", call.arguments["place"] as? String ?? "")
+        case "map": return ("globe", "Map", WorldMap.placeArg(call.arguments) ?? "")
         case "calculate": return ("term", "Calculate", String((call.arguments["code"] as? String ?? "").prefix(60)))
         case "calendar": return ("clock", "Calendar", ([call.arguments["action"] as? String, call.arguments["title"] as? String].compactMap { $0 }).joined(separator: " · "))
         case "reminders": return ("checklist", "Reminders", ([call.arguments["action"] as? String, call.arguments["title"] as? String].compactMap { $0 }).joined(separator: " · "))

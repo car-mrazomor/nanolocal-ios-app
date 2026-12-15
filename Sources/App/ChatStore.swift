@@ -129,11 +129,6 @@ final class ChatStore: ObservableObject {
         try? FileManager.default.removeItem(at: url(id))
     }
 
-    func deleteAll() {
-        chats.forEach { try? FileManager.default.removeItem(at: url($0.id)) }
-        chats = []
-    }
-
     /// "Explain why the sky is blue…": the first question, on one line.
     static func title(from text: String) -> String {
         var t = text

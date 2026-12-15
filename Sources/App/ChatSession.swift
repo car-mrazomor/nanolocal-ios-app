@@ -93,8 +93,18 @@ final class ChatSession: ObservableObject {
                 afterNobody = nil
                 DispatchQueue.main.async { self.finishNobody(); next() }
             }
+            // the chat on screen was deleted while it answered: a new one once the answer has stopped
+            if phase == .ready, forgotten {
+                DispatchQueue.main.async {
+                    self.forgotten = false
+                    self.chatID = nil
+                    self.newChat()
+                }
+            }
         }
     }
+    /// The chat on screen was deleted mid-answer: nothing of it is saved again.
+    private var forgotten = false
     /// A Nobody chat (nanocode's temporary chat, Odysseus's "Nobody"): no memory or skills, never saved or listed.
     /// Leaving it (a new chat, another chat, its marker) ends it for good.
     @Published private(set) var nobody = false { didSet { AgentContext.nobody = nobody; toolsSent = false } }
@@ -124,7 +134,6 @@ final class ChatSession: ObservableObject {
     private var toolsSent = false
     /// Which tools the chat was last told about (web tools on, email connected): told again when that changes.
     private var toolsSentFor = ""
-    /// This answer already started the model's context over once, after it was full.
     /// Times this answer started over in short because the context was full (a few are allowed, not one).
     private var refits = 0
     nonisolated static let maxRefits = 3
@@ -168,7 +177,7 @@ final class ChatSession: ObservableObject {
     var onTurnStart: (() -> Void)?
     /// Headless voice test (launch environment TF_VOICE_TEST): true while an answer is still being spoken.
     var voiceBusy: (() -> Bool)?
-    static let voiceTest = ProcessInfo.processInfo.environment["TF_VOICE_TEST"] != nil
+    nonisolated static let voiceTest = ProcessInfo.processInfo.environment["TF_VOICE_TEST"] != nil
     var onAssistantDone: (() -> Void)?
 
     init() {
@@ -353,7 +362,7 @@ final class ChatSession: ObservableObject {
         engineNote = ""
         // Fast mode's first load writes the 2-bit expert file (about 8 GB, 18 s on an iPhone 16 Pro Max): a progress
         // line from the size of the file being written, until the load ends.
-        var progressTimer: Timer?
+        nonisolated(unsafe) var progressTimer: Timer?
         if fastMode, family == .qwen4, ProcessInfo.processInfo.environment["TF_QWEN4_EXPERT_Q2"] == nil,
            FastMode.experts(in: dir) == .writeTwoBitFile {
             let total = Double(FastMode.q2FileBytes) / 1e9
@@ -431,7 +440,12 @@ final class ChatSession: ObservableObject {
                 let stats = try newEngine.load(config: config)
                 self.primeLater(newEngine)
                 DispatchQueue.main.async {
-                    guard self.gguf == g else { newEngine.close(); return }
+                    // another model was picked meanwhile: this one goes, and that one loads
+                    guard self.gguf == g else {
+                        self.queue.async { newEngine.close() }
+                        if self.phase == .loading { self.phase = .idle; self.load() }
+                        return
+                    }
                     self.engine = newEngine
                     self.contextUsed = 0
                     self.phase = .ready
@@ -558,11 +572,20 @@ final class ChatSession: ObservableObject {
     /// A saved chat was deleted: if it's the one on screen, a new chat starts.
     func forget(_ id: UUID) {
         if peek?.id == id { closePeek() }
-        if chatID == id { chatID = nil; newChat() }
+        guard chatID == id else { return }
+        if phase == .generating {
+            // stopped first: the answer's end must not save it again as a new chat
+            forgotten = true
+            resume = nil
+            stopFlag?.isStopped = true
+        } else {
+            chatID = nil
+            newChat()
+        }
     }
 
     private func persist() {
-        guard !nobody else { return }
+        guard !nobody, !forgotten else { return }
         guard let first = messages.first(where: { $0.role == .user }) else { return }
         if chatID == nil { chatID = UUID(); chatCreated = Date() }
         // a chat you renamed keeps its name
@@ -590,7 +613,7 @@ final class ChatSession: ObservableObject {
 
     // MARK: Turns
 
-    private func primeLater(_ eng: ChatEngine) {
+    nonisolated private func primeLater(_ eng: ChatEngine) {
         queue.async {
             let stats = eng.prime()
             guard stats.rc != 0 || stats.promptTokens > 0 else { return }
@@ -798,6 +821,8 @@ final class ChatSession: ObservableObject {
                     self.pendingTranscript = Self.transcript(before, maxChars: Int(Double(self.contextLimit) * Self.capCharsPerToken * 0.3))
                 }
                 if flag.isStopped || failed != nil {
+                    // (reading in parts doesn't go on after the background: it stops there)
+                    self.pausedForBackground = false
                     self.stopFlag = nil
                     self.phase = .ready
                     self.typingLabel = Self.readingLabel
@@ -857,6 +882,7 @@ final class ChatSession: ObservableObject {
 
     /// The chat as it was up to `index` (not included): the messages go, the model takes the rest again.
     private func rewind(to index: Int) {
+        resume = nil
         messages.removeSubrange(index..<messages.count)
         pendingRestore = history()
         applyPendingRestore()
@@ -900,6 +926,7 @@ final class ChatSession: ObservableObject {
         var end = i + 1
         while end < messages.count && messages[end].role != .user { end += 1 }
         messages.removeSubrange(i..<end)
+        resume = nil
         pendingRestore = history()
         applyPendingRestore()
         persistOrForget()
@@ -909,6 +936,7 @@ final class ChatSession: ObservableObject {
     func editReply(_ id: UUID, text: String) {
         guard phase == .ready, let i = messages.firstIndex(where: { $0.id == id }) else { return }
         messages[i].text = text
+        resume = nil
         pendingRestore = history()
         applyPendingRestore()
         persist()
@@ -971,6 +999,9 @@ final class ChatSession: ObservableObject {
             messages.append(ChatMessage(role: .assistant, text: ""))
             index = messages.count - 1
             turnStartedAt = Date()
+            // a new question: an answer paused in the background doesn't go on any more (its place has moved)
+            resume = nil
+            pausedForBackground = false
         }
         phase = .generating
         spokenChars = 0
@@ -1008,6 +1039,7 @@ final class ChatSession: ObservableObject {
                 return
             }
         }
+        AgentContext.compactNow = AgentContext.compact(contextLimit)
         let toolsNow = "\(webTools) \(Mail.config != nil) \(AgentContext.toolsKey) \(AgentContext.text.hashValue)"
         if tools, gguf == nil, !toolsSent || toolsSentFor != toolsNow {
             text = AgentTools.preamble(web: webTools, compact: AgentContext.compact(contextLimit)) + "\n\n---\n\n" + text
@@ -1024,6 +1056,8 @@ final class ChatSession: ObservableObject {
 
         let flag = existing ?? StopFlag()
         self.stopFlag = flag
+        // the Nobody chat was ended between two turns of this answer: this one stops at once
+        if afterNobody != nil || forgotten { flag.isStopped = true }
         let isGGUF = gguf != nil
         let thinking = GGUFSettings.thinking
         let thinkBudget = GGUFSettings.thinkBudget
@@ -1130,7 +1164,14 @@ final class ChatSession: ObservableObject {
                 self.onAssistantDone?()
                 EventLog.add("turn end, rc \(stats.rc) \(stats.errorName), prefill \(stats.promptTokens) tok" + String(format: " %.2f s, decode ", stats.prefillSeconds) + "\(stats.generatedTokens) tok" + String(format: " %.1f tok/s, stopped ", stats.decodeTokPerSec) + "\(stopped)")
                 // A stopped answer says so: a turn that ends after a word or two must not look like a hang.
-                if stopped, stats.rc == 0 { self.messages.append(ChatMessage(role: .note, text: "Stopped.")) }
+                if stopped, stats.rc == 0 {
+                    // stopped before a word of it: no empty reply left above the note
+                    if index < self.messages.count, self.messages[index].role == .assistant,
+                       self.messages[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.messages.remove(at: index)
+                    }
+                    self.messages.append(ChatMessage(role: .note, text: "Stopped."))
+                }
                 if stats.rc != 0 {
                     if index < self.messages.count, self.messages[index].text.isEmpty {
                         self.messages.remove(at: index)
@@ -1315,10 +1356,11 @@ final class ChatSession: ObservableObject {
     /// Ends the Nobody chat: it's gone for good (an answer still being written is stopped first). Then `next`.
     func endNobody(then next: @escaping () -> Void = {}) {
         guard nobody else { next(); return }
-        if phase == .generating, let flag = stopFlag {
+        if phase == .generating {
+            // stopped now, or (between two turns) as the next one starts; it ends when the answer has stopped
             afterNobody = next
             resume = nil
-            flag.isStopped = true
+            stopFlag?.isStopped = true
             return
         }
         finishNobody()
@@ -1382,7 +1424,14 @@ final class ChatSession: ObservableObject {
                 self.checkLines = result.lines
                 self.checkMatched = result.matched
                 self.checking = false
+                // the check used the engine: a new, empty chat (the one before stays saved as it was)
                 self.messages = []
+                self.chatID = nil
+                self.resume = nil
+                self.pendingRestore = nil
+                self.pendingTranscript = nil
+                self.toolsSent = false
+                if self.nobody { self.nobody = false }
                 self.phase = .idle
                 self.load()
             }

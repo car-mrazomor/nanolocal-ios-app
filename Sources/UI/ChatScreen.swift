@@ -324,8 +324,8 @@ struct ChatScreen: View {
         VStack(spacing: 0) {
             topBar
             GeometryReader { geo in
-                // .msg.user/.msg.ai: max-width min(92%, --b-max) of the chat, which keeps 12px on the right
-                let maxW = (geo.size.width - 12) * min(0.92, theme.bubbles.max / 100)
+                // .msg.user/.msg.ai: max-width min(92%, --b-max) of the chat, inside 12 on each side (as the composer)
+                let maxW = (geo.size.width - 24) * min(0.92, theme.bubbles.max / 100)
                 if shown.isEmpty {
                     ScrollView { Welcome(chat: chat, downloads: downloads, download: { downloadFamily = $0 }, models: { showModels = true }, send: { chat.send($0) })
                         .frame(minHeight: geo.size.height) }
@@ -494,7 +494,9 @@ struct ChatScreen: View {
             }
             Color.clear.frame(height: 16).id("end")
         }
-        .padding(.top, 6).padding(.trailing, 12)
+        // the bubbles' outer edges line up with the composer's (12 from each side): the replies' own 8 on the left
+        // plus these 4, the questions right at these 12
+        .padding(.top, 6).padding(.leading, 4).padding(.trailing, 12)
     }
 
     /// A picture on the clipboard (the photo button's long press).
@@ -805,7 +807,7 @@ struct LocalUserBubble: View {
         .frame(maxWidth: maxWidth, alignment: .trailing)
         .fixedSize(horizontal: !editing && text.count < 40 && images.isEmpty && files.isEmpty, vertical: false)
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.trailing, 8).padding(.vertical, 8)
+        .padding(.vertical, 8)
         .contextMenu {
             Button { UIPasteboard.general.string = text } label: { Label("Copy", systemImage: "doc.on.doc") }
             if actions.enabled {

@@ -10,6 +10,15 @@ final class Memory {
         var id = UUID().uuidString
         var text: String
         var date = Date()
+
+        init(text: String) { self.text = text }
+        /// A fact saved without its id or date still loads.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            text = try c.decode(String.self, forKey: .text)
+            id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? UUID().uuidString
+            date = (try? c.decodeIfPresent(Date.self, forKey: .date)) ?? Date()
+        }
     }
 
     private(set) var facts: [Fact] = [] { didSet { Self.copy.set(facts) } }
@@ -110,9 +119,11 @@ final class Memory {
     }
 
     func run(_ a: [String: Any]) -> (String, String) {
-        let fact = (a["fact"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fact = ((a["fact"] ?? a["text"] ?? a["content"] ?? a["memory"]) as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !fact.isEmpty else { return ("Error", "Error: give the fact to remember") }
-        if a["forget"] as? Bool == true || "\(a["forget"] ?? "")" == "1" {
+        // forget: true, or as a small model may write it ("true", 1, "yes")
+        let forget = a["forget"] as? Bool ?? ["true", "1", "yes"].contains("\(a["forget"] ?? "")".lowercased())
+        if forget {
             guard let f = closest(fact) else { return ("Not found", "nothing like that is remembered") }
             remove(f.id)
             return ("Forgot", "forgot: \(f.text)")
@@ -136,7 +147,7 @@ struct MemoryWindow: View {
     var body: some View {
         let p = theme.palette
         VStack(alignment: .leading, spacing: 10) {
-            Button { on.toggle(); ToolGroup.memory.on = on } label: {
+            Button { on.toggle(); ToolGroup.memory.on = on; AgentContext.freeze() } label: {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Remember things about me").font(theme.font(13.6)).foregroundStyle(p.fg.color)

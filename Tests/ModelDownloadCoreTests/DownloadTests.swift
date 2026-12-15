@@ -16,7 +16,12 @@ final class DownloadTests: XCTestCase {
     static var source: URL!
     static var manifest: ModelManifest!
     static var repo: URL { URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent() }
-    static var python: String { ProcessInfo.processInfo.environment["TF_TEST_PYTHON"] ?? "/opt/homebrew/bin/python3.13" }
+    /// TF_TEST_PYTHON, else the first python3 there is (a Homebrew update changes the versioned name).
+    static var python: String {
+        if let p = ProcessInfo.processInfo.environment["TF_TEST_PYTHON"] { return p }
+        let candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/python3"
+    }
 
     override class func setUp() {
         super.setUp()

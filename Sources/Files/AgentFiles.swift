@@ -88,7 +88,8 @@ enum AgentFiles {
 
     /// Runs one call: (summary for the chat, text for the model).
     static func run(_ name: String, _ a: [String: Any], budget: Int) async throws -> (String, String) {
-        let raw = (a["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // (a small model may say file, filename or name for path, and text or body for content)
+        let raw = ((a["path"] ?? a["file"] ?? a["filename"] ?? a["name"]) as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let fm = FileManager.default
         switch name {
         case "read":
@@ -105,7 +106,7 @@ enum AgentFiles {
             }
             guard let text = text(of: url) else {
                 let n = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                return ("Binary", "\(relative(url)) isn't text (\(size(n ?? 0)))")
+                return ("Binary", "\(relative(url)) isn't text (\(size(n)))")
             }
             let lines = text.components(separatedBy: "\n")
             let start = max((intArg(a["offset"]) ?? 1) - 1, 0)
@@ -128,7 +129,10 @@ enum AgentFiles {
             guard url != root else { throw Failure(message: "give a file name, not the folder") }
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue { throw Failure(message: "\(raw) is a folder") }
-            let content = a["content"] as? String ?? ""
+            let content = (a["content"] ?? a["text"] ?? a["body"]) as? String ?? ""
+            guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw Failure(message: "write needs content: the whole text of the file (Markdown for a PDF)")
+            }
             let existed = fm.fileExists(atPath: url.path)
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             if url.pathExtension.lowercased() == "pdf" {
@@ -218,6 +222,7 @@ enum PDFMaker {
 enum MarkdownHTML {
     static func escape(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
     static func inline(_ s: String) -> String {
@@ -248,11 +253,13 @@ enum MarkdownHTML {
             if t.hasSuffix("|") { t.removeLast() }
             return t.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
         }
-        func isList(_ l: String) -> (ordered: Bool, text: String, indent: Int)? {
-            let indent = l.prefix { $0 == " " }.count
+        func isList(_ l: String) -> (ordered: Bool, text: String, indent: Int, number: Int)? {
+            let indent = l.prefix { $0 == " " }.count + l.prefix { $0 == "\t" }.count * 4
             let t = l.trimmingCharacters(in: .whitespaces)
-            if let r = t.range(of: #"^[-*+]\s+"#, options: .regularExpression) { return (false, String(t[r.upperBound...]), indent) }
-            if let r = t.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) { return (true, String(t[r.upperBound...]), indent) }
+            if let r = t.range(of: #"^[-*+]\s+"#, options: .regularExpression) { return (false, String(t[r.upperBound...]), indent, 1) }
+            if let r = t.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) {
+                return (true, String(t[r.upperBound...]), indent, Int(t.prefix { $0.isNumber }) ?? 1)
+            }
             return nil
         }
         while i < lines.count {
@@ -304,17 +311,39 @@ enum MarkdownHTML {
                 flush()
                 // nested lists by indent
                 var stack: [(Bool, Int)] = []
-                while i < lines.count, let item = isList(lines[i]) {
+                while i < lines.count {
+                    // blank lines between items (models write "1. a", a blank line, "2. b"): still the one list
+                    if lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
+                        var j = i
+                        while j < lines.count, lines[j].trimmingCharacters(in: .whitespaces).isEmpty { j += 1 }
+                        if j < lines.count, isList(lines[j]) != nil { i = j; continue }
+                        break
+                    }
+                    guard let item = isList(lines[i]) else { break }
                     if stack.isEmpty || item.indent > stack.last!.1 + 1 {
-                        html += item.ordered ? "<ol>" : "<ul>"
+                        html += item.ordered ? (item.number != 1 ? "<ol start=\"\(item.number)\">" : "<ol>") : "<ul>"
                         stack.append((item.ordered, item.indent))
                     } else {
                         while let top = stack.last, item.indent < top.1 - 1, stack.count > 1 {
                             html += top.0 ? "</ol>" : "</ul>"
                             stack.removeLast()
                         }
+                        // the same level, the other kind (bullets after numbers): a list of its own
+                        if let top = stack.last, top.0 != item.ordered {
+                            html += top.0 ? "</ol>" : "</ul>"
+                            stack.removeLast()
+                            html += item.ordered ? (item.number != 1 ? "<ol start=\"\(item.number)\">" : "<ol>") : "<ul>"
+                            stack.append((item.ordered, item.indent))
+                        }
                     }
-                    let text = item.text
+                    // lines under an item, indented and not items themselves, go on with it
+                    var text = item.text
+                    while i + 1 < lines.count, isList(lines[i + 1]) == nil,
+                          !lines[i + 1].trimmingCharacters(in: .whitespaces).isEmpty,
+                          lines[i + 1].prefix(while: { $0 == " " || $0 == "\t" }).count >= 2 {
+                        text += " " + lines[i + 1].trimmingCharacters(in: .whitespaces)
+                        i += 1
+                    }
                     if text.hasPrefix("[ ] ") {
                         html += "<li class=\"task\"><span class=\"cb\"></span>" + inline(String(text.dropFirst(4))) + "</li>"
                     } else if text.lowercased().hasPrefix("[x] ") {

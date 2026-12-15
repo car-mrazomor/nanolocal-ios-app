@@ -91,15 +91,36 @@ struct MailReader: View {
                     Button { confirm = .sendDraft } label: { HStack(spacing: 4) { Icon("send", size: 12, color: .white); Text("Send") } }
                         .buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 12, primary: true))
                     act("pencil", "Edit") {
-                        mail.write(.init(title: "Draft", to: m.to.map(\.display).joined(separator: ", "), cc: m.cc.map(\.display).joined(separator: ", "),
-                                         subject: m.subject, body: m.text, draft: (m.uid, m.folder)))
+                        Task {
+                            // its files come along (the old copy goes to Trash when the new one is saved or sent)
+                            var files: [URL] = []
+                            do {
+                                if !m.attachments.isEmpty { files = try await Mail.attachments(folder: m.folder, uid: m.uid) }
+                            } catch {
+                                mail.toast("Can't get its attachments: " + error.localizedDescription, .error)
+                                return
+                            }
+                            mail.write(.init(title: "Draft", to: m.to.map(\.display).joined(separator: ", "), cc: m.cc.map(\.display).joined(separator: ", "),
+                                             subject: m.subject, body: m.text, draft: (m.uid, m.folder), attachments: files))
+                        }
                     }
                     act("trash", "Delete") { confirm = .deleteDraft }
                 } else {
                     act("spark", "AI reply", on: aiOpen) { withAnimation(.easeOut(duration: 0.15)) { aiOpen.toggle() } }
                     act("reply", "Reply") { mail.write(mail.replyOf(m, "reply")) }
                     if many { act("reply-all", "Reply all") { mail.write(mail.replyOf(m, "all")) } }
-                    act("forward", "Forward") { mail.write(mail.replyOf(m, "forward")) }
+                    act("forward", "Forward") {
+                        Task {
+                            // its files go with it (each can be taken off in the email)
+                            var c = mail.replyOf(m, "forward")
+                            do {
+                                if !m.attachments.isEmpty { c.attachments = try await Mail.attachments(folder: m.folder, uid: m.uid) }
+                            } catch {
+                                c.note = "Its attachments couldn't be fetched, so they aren't forwarded."
+                            }
+                            mail.write(c)
+                        }
+                    }
                     Menu { more(m) } label: { HStack(spacing: 4) { Icon("more", size: 13, color: p.fg.color); Text("More") } }
                         .buttonStyle(PaneButtonStyle(height: 30, fontSize: 12))
                 }
@@ -207,7 +228,10 @@ struct MailReader: View {
             let to = m.to.map(\.display).joined(separator: ", ")
             guard !to.isEmpty else { mail.toast("It has no recipient: Edit it first", .warning); return }
             do {
-                try await Mail.send(Mail.Draft(to: to, cc: m.cc.map(\.display).joined(separator: ", "), subject: m.subject, body: m.text))
+                // its files go too (else they'd be lost with the draft in Trash)
+                let files = m.attachments.isEmpty ? [] : try await Mail.attachments(folder: m.folder, uid: m.uid)
+                try await Mail.send(Mail.Draft(to: to, cc: m.cc.map(\.display).joined(separator: ", "), subject: m.subject, body: m.text,
+                                               attachments: files))
                 mail.toast("Email sent", .success)
                 try? await Mail.tag([m.uid], folder: m.folder, moveTo: "trash")
                 mail.back()

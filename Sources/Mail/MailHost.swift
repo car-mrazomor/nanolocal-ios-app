@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The Email window's state (the web page's `mail` object): the folders, the list, the open message, selecting,
-/// writing one, and the Inbox's unread count for the sidebar.
+/// writing one, and the Inbox's unread count.
 @MainActor @Observable
 final class MailHost {
     static let shared = MailHost()
@@ -214,16 +214,15 @@ final class MailHost {
         }
     }
 
-    // MARK: The unread count (the sidebar's Email), now and then
+    // MARK: The unread count, now and then (while the Email window is open)
 
     private var timer: Timer?
 
     func startChecking() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { _ in Task { @MainActor in await MailHost.shared.unreadCheck() } }
-        Task {
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            await unreadCheck()
+        // only while the Email window is open (as nanocode's page): nothing else shows the count
+        timer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { _ in
+            Task { @MainActor in if MailHost.shared.open { await MailHost.shared.unreadCheck() } }
         }
     }
 
@@ -256,8 +255,7 @@ final class MailHost {
             let subj = m.subject.lowercased().hasPrefix("fw") ? m.subject : "Fwd: " + m.subject
             return Compose(title: "Forward", subject: subj,
                            body: "\n\n---------- Forwarded message ----------\nFrom: \(people(m.from))\nDate: \(m.dateText)\nSubject: \(m.subject)\nTo: \(people(m.to))"
-                               + (m.cc.isEmpty ? "" : "\nCc: \(people(m.cc))") + "\n\n" + m.text,
-                           note: m.attachments.isEmpty ? "" : "Its attachments aren't forwarded (open them from the email to send them on).")
+                               + (m.cc.isEmpty ? "" : "\nCc: \(people(m.cc))") + "\n\n" + m.text)
         }
         let fromMe = from.address.lowercased() == me
         let to = fromMe ? m.to : [from]

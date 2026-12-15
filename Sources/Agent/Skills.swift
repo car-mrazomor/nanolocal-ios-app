@@ -138,7 +138,8 @@ enum Skills {
         guard let s = active.first(where: { $0.name == n }) ?? active.first(where: { $0.name.contains(n) && !n.isEmpty }) else {
             throw PersonalTools.Failure(message: "no skill called \(n). The skills: " + active.map(\.name).joined(separator: ", "))
         }
-        return (s.name, "# Skill: \(s.name)\n\(s.instructions)")
+        return (s.name, "# Skill: \(s.name)\n\(s.instructions)"
+                + (AgentContext.compactNow ? "\n\n(A tool it names that you haven't loaded yet: load it with more_tools first.)" : ""))
     }
 }
 

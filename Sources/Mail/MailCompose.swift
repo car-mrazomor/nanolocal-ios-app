@@ -169,8 +169,7 @@ struct MailChatCard: View {
     var body: some View {
         let p = theme.palette
         let a = args
-        let to = "\(a["to"] ?? "")", cc = a["cc"] as? String ?? "", subject = a["subject"] as? String ?? ""
-        let text = a["body"] as? String ?? ""
+        let (to, cc, subject, text) = MailTools.fields(a)
         let reply = (a["reply_to_uid"]).flatMap { Int("\($0)") }
         let files = MailTools.attachmentURLs(a)
         VStack(alignment: .leading, spacing: 8) {

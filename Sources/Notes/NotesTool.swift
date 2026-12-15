@@ -12,10 +12,11 @@ extension NotesStore {
     struct ToolError: Error { let message: String }
 
     /// Runs one call; the text goes back to the model. Throws what the model should be told went wrong.
-    func runTool(_ given: [String: Any]) throws -> String {
+    /// A call as a small model may word it, made plain: the action (none: said by what's given; "create" is add…),
+    /// and the note as title, id or name.
+    nonisolated static func normalized(_ given: [String: Any]) -> (action: String, args: [String: Any]) {
         var args = given
         var action = (args["action"] as? String ?? "").trimmingCharacters(in: .whitespaces).lowercased()
-        // Small models word calls loosely: no action (said by what's given), and the note as title, id or name.
         if action.isEmpty {
             action = args["content"] != nil && args["note"] == nil ? "add"
                 : args["query"] != nil ? "search"
@@ -24,10 +25,18 @@ extension NotesStore {
         if ["create", "new", "write", "make"].contains(action) { action = "add" }
         if ["show", "open", "get", "view"].contains(action) { action = "read" }
         if ["find"].contains(action) { action = "search" }
+        if ["delete", "remove"].contains(action) { action = "delete" }
         if args["note"] == nil, action != "add", action != "update", let other = args["title"] ?? args["id"] ?? args["name"] {
             args["note"] = other
         }
+        if action == "add", args["title"] == nil, let n = args["note"] ?? args["name"] { args["title"] = "\(n)" }
         if action == "search", args["query"] == nil, let q = args["note"] ?? args["title"] { args["query"] = "\(q)" }
+        args["action"] = action
+        return (action, args)
+    }
+
+    func runTool(_ given: [String: Any]) throws -> String {
+        let (action, args) = Self.normalized(given)
         switch action {
         case "list":
             let archived = args["archived"] as? Bool ?? false

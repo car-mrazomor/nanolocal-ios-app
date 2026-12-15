@@ -134,6 +134,8 @@ enum ToolGroup: String, CaseIterable, Identifiable {
 enum AgentContext {
     /// A Nobody chat: no memory and no skills.
     static var nobody = false
+    /// The chat's prompt is the compact one (a small context): some tools are loaded with more_tools first.
+    static var compactNow = false
 
     private static var frozen: String?
 

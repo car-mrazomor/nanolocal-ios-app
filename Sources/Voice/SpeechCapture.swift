@@ -32,10 +32,10 @@ final class SpeechCapture {
             SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) }
         }
         guard speech == .authorized else {
-            return "Voice input needs Speech Recognition permission (Settings > TensorFold)."
+            return "Voice input needs Speech Recognition permission (Settings > nanolocal)."
         }
         guard await AVAudioApplication.requestRecordPermission() else {
-            return "Voice input needs Microphone permission (Settings > TensorFold)."
+            return "Voice input needs Microphone permission (Settings > nanolocal)."
         }
         return nil
     }

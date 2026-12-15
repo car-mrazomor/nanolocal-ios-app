@@ -55,9 +55,28 @@ enum MailTools {
         }.joined(separator: "\n")
     }
 
+    /// Addresses as one line, whether given as text or as a list.
+    private static func addresses(_ v: Any?) -> String {
+        if let a = v as? [Any] { return a.map { "\($0)" }.joined(separator: ", ") }
+        if let s = v as? String { return s }
+        return ""
+    }
+
+    /// true, or as a small model may write it ("true", 1, "yes").
+    static func bool(_ v: Any?) -> Bool {
+        if let b = v as? Bool { return b }
+        return ["true", "1", "yes"].contains("\(v ?? "")".lowercased())
+    }
+
+    /// An email's fields from a call (the chat's card shows the same): addresses as text or lists, the body as
+    /// body, text or content.
+    static func fields(_ a: [String: Any]) -> (to: String, cc: String, subject: String, body: String) {
+        (addresses(a["to"]), addresses(a["cc"]), a["subject"] as? String ?? "", (a["body"] ?? a["text"] ?? a["content"]) as? String ?? "")
+    }
+
     static func draft(_ a: [String: Any]) throws -> Mail.Draft {
-        var d = Mail.Draft(to: "\(a["to"] ?? "")", cc: a["cc"] as? String ?? "", subject: a["subject"] as? String ?? "",
-                           body: a["body"] as? String ?? "")
+        let f = fields(a)
+        var d = Mail.Draft(to: f.to, cc: f.cc, subject: f.subject, body: f.body)
         d.attachments = try attachments(a)
         if let u = int(a["reply_to_uid"]) { d.replyTo = (u, (a["reply_folder"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "inbox") }
         return d
@@ -92,7 +111,7 @@ enum MailTools {
         let limit = min(max(int(a["limit"]) ?? 20, 1), 100)
         switch name {
         case "email_list":
-            let unread = a["unread_only"] as? Bool ?? false
+            let unread = bool(a["unread_only"])
             let (f, all) = try await Mail.list(folder: folder, unread: unread, limit: limit)
             let text = "\(IMAPClient.decodeFolder(f)) · \(all.count) \(unread ? "unread" : "messages")\n" + rows(all)
             return ("\(all.count) \(unread ? "unread" : "emails")", text)

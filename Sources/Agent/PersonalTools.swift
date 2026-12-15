@@ -25,6 +25,21 @@ enum PersonalTools {
 
     static let store = EKEventStore()
 
+    /// The action as a small model may word it, made plain ("create" is add, "remove" is delete, "done" is complete);
+    /// none at all, with a title (and for an event a time), is add.
+    static func action(_ a: [String: Any], _ tool: String) -> String {
+        let raw = (a["action"] as? String ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        switch raw {
+        case "":
+            return a["title"] != nil && (tool == "reminders" || a["from"] != nil) ? "add" : "list"
+        case "get", "show", "read", "view", "find", "search", "upcoming": return "list"
+        case "create", "new", "schedule", "make", "insert", "set": return "add"
+        case "remove", "cancel": return "delete"
+        case "done", "finish", "check", "completed", "tick": return "complete"
+        default: return raw
+        }
+    }
+
     private static func when(_ d: Date, allDay: Bool = false) -> String {
         allDay ? d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) + " (all day)"
             : d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
@@ -42,9 +57,9 @@ enum PersonalTools {
         guard try await store.requestFullAccessToEvents() else {
             throw Failure(message: "the user hasn't given nanolocal access to the calendar (Settings → Privacy → Calendars)")
         }
-        switch a["action"] as? String ?? "list" {
+        switch action(a, "calendar") {
         case "add":
-            let title = (a["title"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let title = ((a["title"] ?? a["name"] ?? a["event"]) as? String ?? "").trimmingCharacters(in: .whitespaces)
             guard !title.isEmpty else { throw Failure(message: "add needs a title") }
             guard let start = try date(a["from"], "from") else { throw Failure(message: "add needs from: when it starts") }
             let allDay = a["all_day"] as? Bool ?? false
@@ -96,9 +111,10 @@ enum PersonalTools {
             }
             return c
         }
-        switch a["action"] as? String ?? "list" {
+        let act = action(a, "reminders")
+        switch act {
         case "add":
-            let title = (a["title"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let title = ((a["title"] ?? a["name"] ?? a["text"]) as? String ?? "").trimmingCharacters(in: .whitespaces)
             guard !title.isEmpty else { throw Failure(message: "add needs a title") }
             guard let cal = try list(named: a["list"] as? String) else { throw Failure(message: "there's no reminder list to add to") }
             let r = EKReminder(eventStore: store)
@@ -116,7 +132,7 @@ enum PersonalTools {
             guard let id = a["id"] as? String, let r = store.calendarItem(withIdentifier: id) as? EKReminder else {
                 throw Failure(message: "no reminder with that id: list first")
             }
-            if a["action"] as? String == "delete" {
+            if act == "delete" {
                 try store.remove(r, commit: true)
                 return ("Deleted", "deleted \"\(r.title ?? "")\"")
             }

@@ -61,13 +61,22 @@ struct ChatAttachment: Identifiable, Equatable {
     }
     private static let thumbs = NSCache<NSString, UIImage>()
 
+    /// What an asset's async load gives, waited for (these run off the main thread, or for one small thumbnail).
+    private static func wait<T>(_ load: @escaping @Sendable () async throws -> T) -> T? {
+        let box = Locked<T?>(nil)
+        let done = DispatchSemaphore(value: 0)
+        Task.detached { box.set(try? await load()); done.signal() }
+        done.wait()
+        return box.get()
+    }
+
     /// A video's frame (at `at` of its length), upright.
     static func frame(of url: URL, maxSide: CGFloat, at: Double = 0.1) -> UIImage? {
         let asset = AVURLAsset(url: url)
         let g = AVAssetImageGenerator(asset: asset)
         g.appliesPreferredTrackTransform = true
         g.maximumSize = CGSize(width: maxSide, height: maxSide)
-        let length = CMTimeGetSeconds(asset.duration)
+        let length = CMTimeGetSeconds(wait { try await asset.load(.duration) } ?? .invalid)
         let t = CMTime(seconds: length.isFinite ? length * at : 0, preferredTimescale: 600)
         return (try? g.copyCGImage(at: t, actualTime: nil)).map(UIImage.init(cgImage:))
     }
@@ -91,10 +100,13 @@ struct ChatAttachment: Identifiable, Equatable {
         do { try FileManager.default.copyItem(at: url, to: folder.appendingPathComponent(file)) } catch { return nil }
         let saved = folder.appendingPathComponent(file)
         let asset = AVURLAsset(url: saved)
-        let seconds = CMTimeGetSeconds(asset.duration)
-        let size = asset.tracks(withMediaType: .video).first.map { t -> CGSize in
-            let r = t.naturalSize.applying(t.preferredTransform); return CGSize(width: abs(r.width), height: abs(r.height))
-        }
+        let seconds = CMTimeGetSeconds(wait { try await asset.load(.duration) } ?? .invalid)
+        let size: CGSize? = wait {
+            guard let t = try await asset.loadTracks(withMediaType: .video).first else { return nil }
+            let (n, tr) = try await t.load(.naturalSize, .preferredTransform)
+            let r = n.applying(tr)
+            return CGSize(width: abs(r.width), height: abs(r.height))
+        } ?? nil
         var seen: [String] = []
         for at in [0.1, 0.5, 0.9] {
             guard let f = frame(of: saved, maxSide: 1280, at: at) else { continue }

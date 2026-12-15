@@ -52,7 +52,7 @@ enum GGUFLibrary {
             guard let rel = relativePath(url) else { return }
             let siblings = (try? fm.contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: [.fileSizeKey])) ?? []
             let base = stem(of: name)
-            let bytes = siblings.filter { $0.lastPathComponent.hasPrefix(base) && $0.pathExtension.lowercased() == "gguf" }
+            let bytes = siblings.filter { $0.pathExtension.lowercased() == "gguf" && stem(of: $0.lastPathComponent) == base }
                 .reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
             found.append(GGUFModel(path: rel, bytes: bytes, repo: repo))
         }
@@ -200,7 +200,6 @@ enum HuggingFace {
         }
     }
 
-    /// GGUF repos matching the words, most downloaded first.
     /// GGUF repos for `text`, most downloaded first; no text: what's trending on Hugging Face now.
     static func search(_ text: String) async throws -> [Repo] {
         var c = URLComponents(url: base.appendingPathComponent("api/models"), resolvingAgainstBaseURL: false)!

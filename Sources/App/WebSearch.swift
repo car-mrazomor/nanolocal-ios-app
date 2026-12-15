@@ -23,17 +23,26 @@ enum WebSearch {
         let type = http.value(forHTTPHeaderField: "Content-Type")
         if let type, !(type.contains("html") || type.contains("text")) { return nil }
         let body = data.prefix(3_000_000)
-        let text = String(data: body, encoding: .utf8) ?? String(decoding: body, as: UTF8.self)
+        // the page's own character set when it names one (windows-1251, iso-8859-2…), else UTF-8
+        var encoding = String.Encoding.utf8
+        if let name = (type ?? "").components(separatedBy: "charset=").dropFirst().first?
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"' ;")).components(separatedBy: ";").first, !name.isEmpty {
+            let cf = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+            if cf != kCFStringEncodingInvalidId { encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf)) }
+        }
+        let text = String(data: body, encoding: encoding) ?? String(data: body, encoding: .utf8) ?? String(decoding: body, as: UTF8.self)
         return (text, http.url?.absoluteString)
     }
 
     static func search(_ query: String) async -> [Result] {
-        let q = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? query
-        if let (html, _) = await fetch(URL(string: "https://html.duckduckgo.com/html/?q=" + q)!) {
+        // every byte but plain ASCII letters and digits encoded (so "čevapi" works too)
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        let q = query.addingPercentEncoding(withAllowedCharacters: safe) ?? ""
+        if let u = URL(string: "https://html.duckduckgo.com/html/?q=" + q), let (html, _) = await fetch(u) {
             let found = duckDuckGo(html)
             if !found.isEmpty { return found }
         }
-        if let (html, _) = await fetch(URL(string: "https://www.bing.com/search?setlang=en&q=" + q)!) {
+        if let u = URL(string: "https://www.bing.com/search?setlang=en&q=" + q), let (html, _) = await fetch(u) {
             return bing(html)
         }
         return []
@@ -126,7 +135,8 @@ enum WebSearch {
     static func decodeEntities(_ s: String) -> String {
         guard s.contains("&") else { return s }
         var out = s
-        for (k, v) in ["&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&#x27;": "'",
+        // &amp; last: "&amp;lt;" is the text "&lt;", not "<"
+        for (k, v) in ["&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&#x27;": "'",
                        "&apos;": "'", "&nbsp;": " ", "&mdash;": "—", "&ndash;": "–", "&hellip;": "…",
                        "&rsquo;": "’", "&lsquo;": "‘", "&rdquo;": "”", "&ldquo;": "“"] {
             out = out.replacingOccurrences(of: k, with: v)
@@ -136,7 +146,7 @@ enum WebSearch {
                 out = out.replacingOccurrences(of: m[0], with: String(Character(u)))
             }
         }
-        return out
+        return out.replacingOccurrences(of: "&amp;", with: "&")
     }
 
     // MARK: Helpers

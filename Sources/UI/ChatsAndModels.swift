@@ -327,8 +327,10 @@ struct HFRepoView: View {
                     if let listing {
                         Text("Licence: \(listing.license ?? "see the model card") · this iPhone lets the app use about \(EngineMemory.formatGiB(GGUFLibrary.appLimitBytes))")
                             .font(TFTheme.font(12)).foregroundStyle(TFTheme.textMuted)
-                        Link("Model card ↗", destination: URL(string: "https://huggingface.co/\(repo)")!)
-                            .font(TFTheme.font(12.5, .semibold)).tint(TFTheme.magenta)
+                        if let card = URL(string: "https://huggingface.co/" + (repo.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? repo)) {
+                            Link("Model card ↗", destination: card)
+                                .font(TFTheme.font(12.5, .semibold)).tint(TFTheme.magenta)
+                        }
                         Toggle("Use mobile data", isOn: $cellular).font(TFTheme.font(13)).tint(TFTheme.magenta).foregroundStyle(TFTheme.text)
                         if let note { Text(note).font(TFTheme.font(12.5)).foregroundStyle(TFTheme.error) }
                         if listing.quants.isEmpty {

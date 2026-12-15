@@ -247,7 +247,7 @@ struct NoteCard: View {
                 .frame(maxWidth: .infinity).frame(height: 150).clipped()
                 .overlay(alignment: .bottom) { Rectangle().fill(p.border.color).frame(height: 1) }
                 .padding(.top, -10).padding(.leading, -14).padding(.trailing, -30).padding(.bottom, 4)
-                .task { thumb = await notes.picture(note.images[0]) }
+                .task(id: note.images.first) { thumb = nil; if let first = note.images.first { thumb = await notes.picture(first) } }
             }
             if !note.title.isEmpty {
                 Text(note.title).font(theme.ui(15, .semibold)).foregroundStyle(p.fg.color)

@@ -315,16 +315,24 @@ enum Mail {
 
     /// An attachment, saved to a file to open or share.
     static func attachment(folder: String, uid: Int, n: Int) async throws -> URL {
+        guard let url = try await attachments(folder: folder, uid: uid, only: n).first else { throw Failure(message: "no such attachment") }
+        return url
+    }
+
+    /// Every attachment of a message (or only number `only`), saved to files: one fetch of the message.
+    static func attachments(folder: String, uid: Int, only: Int? = nil) async throws -> [URL] {
         try await with { box, cfg in
             try box.select(try special(box, folder, gmail: cfg.isGmail))
             let parts = MIME.parse(try fetchRaw(box, uid).0).attachments
-            guard n < parts.count else { throw Failure(message: "no such attachment") }
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mail-\(uid)-\(n)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let name = (parts[n].filename ?? "attachment-\(n + 1)").replacingOccurrences(of: "/", with: "-")
-            let url = dir.appendingPathComponent(name)
-            try parts[n].body.write(to: url)
-            return url
+            if let only, only >= parts.count { throw Failure(message: "no such attachment") }
+            return try parts.indices.filter { only == nil || $0 == only }.map { n in
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mail-\(uid)-\(n)", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let name = (parts[n].filename ?? "attachment-\(n + 1)").replacingOccurrences(of: "/", with: "-")
+                let url = dir.appendingPathComponent(name)
+                try parts[n].body.write(to: url)
+                return url
+            }
         }
     }
 

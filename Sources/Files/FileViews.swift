@@ -14,7 +14,7 @@ enum FileKind {
                      "htm": "HTML", "xml": "XML", "yaml": "YAML", "yml": "YAML", "swift": "Swift", "py": "Python", "js": "JavaScript",
                      "ts": "TypeScript", "css": "CSS", "sh": "Shell", "ics": "Calendar", "vcf": "Contact", "svg": "SVG"]
         let kind = names[ext] ?? (UTType(filenameExtension: ext)?.localizedDescription ?? (ext.isEmpty ? "File" : ext.uppercased()))
-        if let d = try? Data(contentsOf: url), d.count < 5_000_000, !d.prefix(4096).contains(0) {
+        if size(url) < 5_000_000, let d = try? Data(contentsOf: url), !d.prefix(4096).contains(0) {
             let breaks = d.filter { $0 == UInt8(ascii: "\n") }.count
             let lines = d.isEmpty ? 0 : breaks + (d.last == UInt8(ascii: "\n") ? 0 : 1)
             return "\(kind) · \(lines) line\(lines == 1 ? "" : "s")"
@@ -93,7 +93,7 @@ struct FileStepExtras: View {
         var seen = Set<String>(), out: [URL] = []
         for s in steps where (s.tool == "write" || s.tool == "edit") && !s.running && s.summary != "Error" {
             guard let a = s.args.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
-                  let path = a["path"] as? String, let url = try? AgentFiles.resolve(path), url != AgentFiles.root else { continue }
+                  let path = (a["path"] ?? a["file"] ?? a["filename"] ?? a["name"]) as? String, let url = try? AgentFiles.resolve(path), url != AgentFiles.root else { continue }
             if seen.insert(url.path).inserted { out.append(url) }
         }
         return out

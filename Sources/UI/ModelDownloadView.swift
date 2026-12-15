@@ -418,11 +418,6 @@ struct ModelDownloadSheet: View {
 }
 
 extension ChatScreen {
-    /// Whether the picker should open the download screen for this model.
-    func offersDownload(_ family: ModelFamily) -> Bool {
-        !chat.availableModels.contains(family) && downloads.manifest(family) != nil
-    }
-
     /// A model folder appeared or went away: look again, and load or unload the selected model to match.
     func modelsChanged() {
         chat.refreshModels()

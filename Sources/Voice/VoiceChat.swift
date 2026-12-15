@@ -127,7 +127,7 @@ final class VoiceChat: NSObject, ObservableObject {
         guard let recognizer = SpeechCapture.onDeviceRecognizer() else {
             let language = Locale.current.localizedString(forIdentifier: Locale.current.identifier) ?? Locale.current.identifier
             note("Voice input is unavailable: on-device speech recognition is not installed for \(language). "
-                 + "TensorFold never sends audio to a server. Add the language under Settings > General > Keyboard > Dictation.")
+                 + "nanolocal never sends audio to a server. Add the language under Settings > General > Keyboard > Dictation.")
             return
         }
         if let problem = await SpeechCapture.requestPermissions() {

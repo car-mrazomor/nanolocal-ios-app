@@ -227,8 +227,13 @@ final class WorldMap: @unchecked Sendable {
         .sorted { $0.1 > $1.1 }.map(\.0)
     }
 
+    /// The place asked for (a small model may call it query, name or location).
+    static func placeArg(_ a: [String: Any]) -> String? {
+        ((a["place"] ?? a["query"] ?? a["name"] ?? a["location"]) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func run(_ a: [String: Any]) -> (String, String) {
-        let place = (a["place"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let place = Self.placeArg(a) ?? ""
         guard !place.isEmpty else { return ("Error", "Error: say which place") }
         guard let p = find(place, country: (a["country"] as? String).flatMap { $0.isEmpty ? nil : $0 }) else {
             return ("Not found", "No place called \(place) in the offline map (it has countries, states and provinces, about 7,000 cities, and mountain ranges, deserts and seas). Try its English name, or a bigger place near it.")
@@ -482,7 +487,7 @@ struct MapStepExtras: View {
                     var seen = Set<String>(), out: [WorldMap.Place] = []
                     for s in wanted {
                         guard let a = s.args.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
-                              let q = a["place"] as? String,
+                              let q = WorldMap.placeArg(a),
                               let p = WorldMap.shared.find(q, country: (a["country"] as? String).flatMap { $0.isEmpty ? nil : $0 }),
                               seen.insert(p.id).inserted else { continue }
                         out.append(p)

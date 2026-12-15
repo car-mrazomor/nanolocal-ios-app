@@ -64,9 +64,9 @@ struct ActionCard: View {
         guard !s.running, s.summary != "Error", id(s) != nil else { return false }
         let a = args(s)
         switch s.tool {
-        case "calendar", "reminders": return a["action"] as? String == "add"
-        case "timer": return (a["action"] as? String ?? "set") == "set"
-        case "schedule": return a["action"] as? String == "add"
+        case "calendar", "reminders": return PersonalTools.action(a, s.tool) == "add"
+        case "timer": return Timers.timerAction(a) == "set"
+        case "schedule": return Timers.scheduleAction(a) == "add"
         default: return false
         }
     }

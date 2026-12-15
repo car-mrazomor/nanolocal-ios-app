@@ -15,6 +15,34 @@ enum Timers {
 
     static let center = UNUserNotificationCenter.current()
 
+    /// A timer's action as a small model may word it: set (the default), list or cancel.
+    static func timerAction(_ a: [String: Any]) -> String {
+        switch (a["action"] as? String ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
+        case "list", "show", "get", "view": return "list"
+        case "cancel", "delete", "remove", "stop", "clear": return "cancel"
+        default: return "set"
+        }
+    }
+
+    /// A scheduled task's action: add, list or cancel (none, with a task, is add).
+    static func scheduleAction(_ a: [String: Any]) -> String {
+        switch (a["action"] as? String ?? "").trimmingCharacters(in: .whitespaces).lowercased() {
+        case "": return a["task"] != nil ? "add" : "list"
+        case "add", "create", "new", "set", "schedule", "make": return "add"
+        case "cancel", "delete", "remove", "stop", "clear": return "cancel"
+        default: return "list"
+        }
+    }
+
+    /// "every day", "weekday", "each week"… as daily, weekdays, weekly or none.
+    static func repeatRule(_ v: Any?) -> String {
+        let s = "\(v ?? "none")".lowercased().replacingOccurrences(of: "-", with: " ")
+        if s.contains("weekday") || s.contains("work") { return "weekdays" }
+        if s.contains("week") { return "weekly" }
+        if s.contains("day") || s.contains("daily") { return "daily" }
+        return "none"
+    }
+
     /// Asks once for notifications; false when they're off.
     static func allowed() async -> Bool {
         #if DEBUG
@@ -36,7 +64,7 @@ enum Timers {
     // MARK: Timers
 
     static func timer(_ a: [String: Any]) async throws -> (String, String) {
-        switch a["action"] as? String ?? "set" {
+        switch timerAction(a) {
         case "list":
             let mine = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix("timer.") }
             guard !mine.isEmpty else { return ("None", "no timers set") }
@@ -169,13 +197,12 @@ enum Timers {
     }
 
     static func schedule(_ a: [String: Any]) async throws -> (String, String) {
-        switch a["action"] as? String ?? "list" {
+        switch scheduleAction(a) {
         case "add":
             let task = (a["task"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !task.isEmpty else { throw Failure(message: "say what to do (task)") }
             guard let s = a["at"] as? String, let at = parseISO(s) else { throw Failure(message: "say when (at), e.g. 2026-12-16T08:00") }
-            var rule = (a["repeat"] as? String ?? "none").lowercased()
-            if !["none", "daily", "weekdays", "weekly"].contains(rule) { rule = "none" }
+            let rule = repeatRule(a["repeat"])
             let t = Job(id: String(UUID().uuidString.prefix(8)).lowercased(), task: task, at: at, repeatRule: rule)
             guard next(t) != nil else { throw Failure(message: "that time has passed") }
             guard await allowed() else { throw Failure(message: "notifications are off for nanolocal (Settings → Notifications → nanolocal)") }
@@ -241,7 +268,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
         c.title = "Answer ready"
         let line = text.replacingOccurrences(of: #"[#*_`>]+"#, with: "", options: .regularExpression)
             .components(separatedBy: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
-        c.body = line.isEmpty ? "Your Nobody chat has its answer." : String(line.prefix(160))
+        // no chat to open: a Nobody chat, whose words stay out of notifications
+        c.body = chat == nil ? "Your Nobody chat has its answer." : line.isEmpty ? "Your answer is ready." : String(line.prefix(160))
         c.sound = .default
         if let chat { c.userInfo = ["chat": chat.uuidString] }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "answer." + UUID().uuidString, content: c, trigger: nil))
@@ -279,7 +307,11 @@ struct ScheduledWindow: View {
     }
 
     private func reload() {
-        tasks = Timers.tasks.filter { Timers.next($0) != nil }
+        // one-time tasks whose time has passed go from the file too
+        let all = Timers.tasks
+        let live = all.filter { Timers.next($0) != nil }
+        if live.count != all.count { Timers.tasks = live }
+        tasks = live
         Task {
             let pending = await Timers.center.pendingNotificationRequests().filter { $0.identifier.hasPrefix("timer.") }
             timers = pending.compactMap { r in
