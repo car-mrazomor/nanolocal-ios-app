@@ -324,8 +324,8 @@ struct ChatScreen: View {
         VStack(spacing: 0) {
             topBar
             GeometryReader { geo in
-                // .msg.user/.msg.ai: max-width min(92%, --b-max) of the chat, inside 12 on each side (as the composer)
-                let maxW = (geo.size.width - 24) * min(0.92, theme.bubbles.max / 100)
+                // .msg.user/.msg.ai: max-width min(92%, --b-max) of #chat (main's 16 on each side, 12 more on the right)
+                let maxW = (geo.size.width - 44) * min(0.92, theme.bubbles.max / 100)
                 if shown.isEmpty {
                     ScrollView { Welcome(chat: chat, downloads: downloads, download: { downloadFamily = $0 }, models: { showModels = true }, send: { chat.send($0) })
                         .frame(minHeight: geo.size.height) }
@@ -336,13 +336,13 @@ struct ChatScreen: View {
                 }
             }
             if let peek = chat.peek {
-                PeekBar(chat: chat, saved: peek).padding(.horizontal, 12)
+                PeekBar(chat: chat, saved: peek).padding(.horizontal, 16)
             } else {
                 StatusLine(chat: chat)
                 LocalComposer(chat: chat, voice: voice, input: $input, focused: $focused, readingDocument: readingDocument,
                               photos: { showPhotos = true }, files: { showFileImporter = true },
                               pasteImage: pasteImage, send: send, toast: { notes.toast($0) })
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)       // main's padding: the box as wide as the page's
             }
         }
     }
@@ -494,9 +494,9 @@ struct ChatScreen: View {
             }
             Color.clear.frame(height: 16).id("end")
         }
-        // the bubbles' outer edges line up with the composer's (12 from each side): the replies' own 8 on the left
-        // plus these 4, the questions right at these 12
-        .padding(.top, 6).padding(.leading, 4).padding(.trailing, 12)
+        // as nanocode's page on a phone: main's 16 on each side, then #chat's 12 on the right (the messages' own 8
+        // margin is in their rows)
+        .padding(.top, 6).padding(.leading, 16).padding(.trailing, 16 + 12)
     }
 
     /// A picture on the clipboard (the photo button's long press).
@@ -807,7 +807,7 @@ struct LocalUserBubble: View {
         .frame(maxWidth: maxWidth, alignment: .trailing)
         .fixedSize(horizontal: !editing && text.count < 40 && images.isEmpty && files.isEmpty, vertical: false)
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.vertical, 8)
+        .padding(.trailing, 8).padding(.vertical, 8)
         .contextMenu {
             Button { UIPasteboard.general.string = text } label: { Label("Copy", systemImage: "doc.on.doc") }
             if actions.enabled {
