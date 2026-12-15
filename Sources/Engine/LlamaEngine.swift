@@ -280,12 +280,7 @@ public final class LlamaEngine: ChatEngine, @unchecked Sendable {
     }
 
     /// A reply without its <think>…</think> part.
-    static func withoutThinking(_ text: String) -> String {
-        guard let close = text.range(of: "</think>") else { return text }
-        let start = text.range(of: "<think>")?.lowerBound ?? text.startIndex
-        guard start <= close.lowerBound else { return text }
-        return String(text[..<start]) + String(text[close.upperBound...].drop { $0 == "\n" })
-    }
+    static func withoutThinking(_ text: String) -> String { ReplyText.withoutThinking(text) }
 
     // MARK: llama.cpp
 

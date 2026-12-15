@@ -26,7 +26,15 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
         return TurnStats(rc: 0, promptTokens: 40, contextTokens: used)
     }
 
+    /// "stubborn laundry": the same failing notes call again and again, whatever the tool says.
+    private var stubborn: String?
+
     func generate(prompt: String, maxTokens: Int, temperature: Float, onToken: @escaping (String) -> Bool) -> TurnStats {
+        if !prompt.contains("<tool_response>") {
+            let q = prompt.lowercased()
+            stubborn = q.contains("stubborn laundry") ? #"{"name": "notes", "arguments": {"action": "tidy", "note": "Laundry"}}"#
+                : q.contains("stubborn list") ? #"{"name": "notes", "arguments": {"action": "list"}}"# : nil
+        }
         let promptTokens = max(1, prompt.count / 4)
         guard used + promptTokens + maxTokens + 1 <= contextLimit else {
             return TurnStats(rc: -1, errorName: "ContextFull")
@@ -41,7 +49,9 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
         } else if prompt.contains("so it was read in") {
             toolReply = "**Read all of it.** (simulator stand-in: on an iPhone the model answers from the notes of every part here.)"
         }
-        if prompt.contains("Continue your answer exactly where it stopped") {
+        if prompt.contains("<tool_response>"), let call = stubborn {
+            toolReply = "<tool_call>\n" + call + "\n</tool_call>"
+        } else if prompt.contains("Continue your answer exactly where it stopped") {
             toolReply = " …and here the answer goes on after the pause."
         } else if prompt.contains("<tool_response>") && prompt.contains("wrote report.pdf") {
             toolReply = "Here's **report.pdf**: two pages with the summary, a table of the numbers and the next steps."
@@ -119,6 +129,9 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
             ("show the sahara", { json("map", ["place": "Sahara"]) }),
             ("where is atlantis", { json("map", ["place": "Atlantis"]) }),
             ("where is fiji", { json("map", ["place": "Fiji"]) }),
+            ("stubborn laundry", { json("notes", ["action": "tidy", "note": "Laundry"]) }),
+            ("stubborn list", { json("notes", ["action": "list"]) }),
+            ("read laundry", { json("notes", ["title": "Laundry"]) }),
             ("remember that", { json("remember", ["fact": "The user's daughter is Mia (7)"]) }),
             ("forget mia", { json("remember", ["fact": "The user's daughter is Mia (7)", "forget": true]) }),
             ("15% of", { json("calculate", ["code": "(1299 * 0.15).toFixed(2)"]) }),

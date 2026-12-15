@@ -264,7 +264,13 @@ struct ChatScreen: View {
         #if DEBUG
         .onChange(of: chat.phase) { _, phase in
             // NANOCODE_DEV_SEND="question": ask it once the model is ready (screenshots)
-            if phase == .ready, chat.messages.isEmpty, let q = ProcessInfo.processInfo.environment["NANOCODE_DEV_SEND"] { chat.send(q) }
+            if phase == .ready, let all = ProcessInfo.processInfo.environment["NANOCODE_DEV_SENDS"] {
+                // NANOCODE_DEV_SENDS="a|||b|||c": one after another, each once the last answer is done (a long chat)
+                let qs = all.components(separatedBy: "|||")
+                let sent = chat.messages.filter { $0.role == .user }.count
+                if sent < qs.count { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { chat.send(qs[sent]) } }
+            }
+            else if phase == .ready, chat.messages.isEmpty, let q = ProcessInfo.processInfo.environment["NANOCODE_DEV_SEND"] { chat.send(q) }
             // NANOCODE_DEV_ACTION=regen|shorten|edit|delete|fork: once, on the first reply (the message buttons)
             else if phase == .ready, !devActed, let a = ProcessInfo.processInfo.environment["NANOCODE_DEV_ACTION"],
                     let reply = chat.messages.last(where: { $0.role == .assistant }), let q = chat.messages.first(where: { $0.role == .user }) {

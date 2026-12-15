@@ -62,11 +62,13 @@ enum ToolGroup: String, CaseIterable, Identifiable {
     static func of(_ tool: String) -> ToolGroup? { allCases.first { $0.tools.contains(tool) } }
 
     /// Used less often: in a small context only named, and loaded with more_tools.
-    var deferrable: Bool { ![.notes, .files, .memory, .map, .calculate].contains(self) }
+    /// (Notes too: a small model given its schema up front reaches for it whatever the question.)
+    var deferrable: Bool { ![.files, .memory, .map, .calculate].contains(self) }
 
     /// What a deferred group is, in a few words.
     var brief: String {
         switch self {
+        case .notes: return "notes (the user's notes, lists and todos: only when they ask about them)"
         case .calendar: return "calendar (events)"
         case .reminders: return "reminders (the Reminders app)"
         case .contacts: return "contacts"
@@ -110,7 +112,7 @@ enum ToolGroup: String, CaseIterable, Identifiable {
     /// When to use them (lines for "When to use them:").
     var rules: String {
         switch self {
-        case .notes: return "- For the user's lists (\"add milk to my shopping list\"), search notes first, then append to the right one.\n"
+        case .notes: return "- Use notes only when the user asks about their notes, lists or todos, or to save something to one. Not for other questions. For a list (\"add milk to my shopping list\"), search notes first, then append to the right one.\n"
         case .files: return AgentFiles.rules
         case .memory: return Memory.rules
         case .map: return "- Asked where a place is, show it with map.\n"

@@ -125,12 +125,17 @@ final class ChatSession: ObservableObject {
     /// Which tools the chat was last told about (web tools on, email connected): told again when that changes.
     private var toolsSentFor = ""
     /// This answer already started the model's context over once, after it was full.
-    private var refitted = false
+    /// Times this answer started over in short because the context was full (a few are allowed, not one).
+    private var refits = 0
+    nonisolated static let maxRefits = 3
     /// The pages read during one answer, shown under it.
     private var agentSources: [WebSource] = []
     /// This answer is a research: it should read pages, not only search. Nudged once if it doesn't.
     private var researching = false
     private var nudged = false
+    /// The tools are over for this answer (the limit, or the same call failing again): another call ends it.
+    private var toolsOver = false
+    private var lastFailedCall = ""
     private var pushedAnswer = false
     /// What the dots say before the first word of an answer.
     @Published private(set) var typingLabel = ChatSession.readingLabel
@@ -980,7 +985,28 @@ final class ChatSession: ObservableObject {
             researching = tools && webTools && AgentTools.wantsResearch(rawText)
             nudged = false
             pushedAnswer = false
-            if reuse == nil { refitted = false }
+            toolsOver = false
+            lastFailedCall = ""
+            if reuse == nil { refits = 0 }
+        }
+        // The context nearly full (a 4K model fills it in a few turns): before it overflows, the model starts over
+        // with the chat in short and goes on, rather than failing with "context full". (GGUF drops its oldest turns.)
+        if gguf == nil, contextUsed > 0, refits < Self.maxRefits {
+            let preamble = tools && !toolsSent ? AgentContext.toolTokens(web: webTools, compact: AgentContext.compact(contextLimit)) : 0
+            let need = Int(Double(text.count) / Self.capCharsPerToken) + preamble + replyLimit + 64
+            if contextUsed + need > contextLimit {
+                refits += 1
+                let carry = carryOver(before: index, then: rawText, step: step)
+                EventLog.add("context nearly full (\(contextUsed) used, \(need) more needed): starting over in short, step \(step)")
+                contextUsed = 0
+                toolsSent = false
+                typingLabel = "Thinking"
+                queue.async {
+                    try? eng.reset()
+                    DispatchQueue.main.async { self.runTurn(prompt: carry, reuse: index, flag: existing, step: step) }
+                }
+                return
+            }
         }
         let toolsNow = "\(webTools) \(Mail.config != nil) \(AgentContext.toolsKey) \(AgentContext.text.hashValue)"
         if tools, gguf == nil, !toolsSent || toolsSentFor != toolsNow {
@@ -1066,8 +1092,8 @@ final class ChatSession: ObservableObject {
                 }
                 // The context is full: once, the model starts over with the chat in short (and what the tools gave
                 // so far in this answer), and goes on from there.
-                if stats.rc != 0, stats.errorName == "ContextFull", !self.refitted, !stopped, index < self.messages.count {
-                    self.refitted = true
+                if stats.rc != 0, stats.errorName == "ContextFull", self.refits < Self.maxRefits, !stopped, index < self.messages.count {
+                    self.refits += 1
                     self.messages[index].text = ""
                     let carry = self.carryOver(before: index, then: rawText, step: step)
                     EventLog.add("context full: starting over in short, step \(step)")
@@ -1155,6 +1181,19 @@ final class ChatSession: ObservableObject {
 
     /// The model asked for a tool: a step in the chat while it runs, then the result goes back to the model.
     private func runTool(_ call: AgentTools.Call, step: Int, flag: StopFlag) {
+        // Told to stop calling tools, it called one anyway: the answer ends here rather than going round.
+        if toolsOver {
+            EventLog.add("tool \(call.name) step \(step + 1): not run, the tools were over")
+            AnswerBackground.shared.ended()
+            stopFlag = nil
+            phase = .ready
+            typingLabel = Self.readingLabel
+            status = "stopped"
+            messages.append(ChatMessage(role: .note, text: "Stopped: the model kept calling tools instead of answering. Try asking again in other words."))
+            onAssistantDone?()
+            persist()
+            return
+        }
         let label = AgentTools.label(call)
         var row = ChatMessage(role: .tool, text: label.subject.isEmpty ? label.title : label.title + ": " + label.subject)
         row.icon = label.icon
@@ -1166,14 +1205,29 @@ final class ChatSession: ObservableObject {
         typingLabel = "Working"
         status = "tool: " + row.text
         // What's left of the context, less room for the answer, at about 3 characters a token.
-        let budget = max(0, (contextLimit - contextUsed - 1200) * 3)
+        // (Short of room, a result still gets a fair share: the next turn starts over in short to make room for it.)
+        let room = Int(Double(contextLimit) * Self.capCharsPerToken * 0.25)
+        let budget = max((contextLimit - contextUsed - 1200) * 3, gguf == nil ? room : 0)
         Task {
-            let outcome: AgentTools.Outcome
+            var outcome: AgentTools.Outcome
             if step >= AgentTools.maxSteps {
+                toolsOver = true
                 outcome = AgentTools.Outcome(summary: "Limit reached", detail: "",
                                              response: "That's \(AgentTools.maxSteps) tool calls: don't call more, write your final answer now.", source: nil)
             } else {
                 outcome = await AgentTools.run(call, budget: budget)
+                // The same call failing the same way again: it won't work a third time.
+                let key = call.name + " " + (row.args)
+                if outcome.summary == "Error" {
+                    if key == lastFailedCall {
+                        toolsOver = true
+                        outcome = AgentTools.Outcome(summary: outcome.summary, detail: outcome.detail,
+                                                     response: outcome.response + "\nThat's the same call failing again. Don't call any more tools: answer the user now, or ask them what they meant.", source: nil)
+                    }
+                    lastFailedCall = key
+                } else {
+                    lastFailedCall = ""
+                }
             }
             guard rowIndex < messages.count else { return }
             messages[rowIndex].running = false

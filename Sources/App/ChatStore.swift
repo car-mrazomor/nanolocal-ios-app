@@ -106,7 +106,12 @@ final class ChatStore: ObservableObject {
             case "assistant":
                 let a = ReplyText.visible(m.text)
                 if !a.isEmpty { out += "**\(c.model)**\n\n\(a)\n\n" }
-            case "tool": out += "> \(m.text)\(m.summary.map { " → " + $0 } ?? "")\n\n"
+            case "tool":
+                // the step, what it was asked, and why it failed: an export shows what went wrong
+                out += "> \(m.text)\(m.summary.map { " → " + $0 } ?? "")\n"
+                if let a = m.args, !a.isEmpty, a != "{}" { out += "> `\(m.tool ?? "tool") \(a.prefix(300))`\n" }
+                if m.summary == "Error", let d = m.detail, !d.isEmpty { out += "> \(d.prefix(300))\n" }
+                out += "\n"
             default: break
             }
         }

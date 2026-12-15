@@ -271,14 +271,7 @@ enum AgentTools {
 enum ReplyText {
     /// The answer as it should be read or spoken: without the thinking, and without tool calls unless asked.
     static func visible(_ text: String, keepToolCalls: Bool = false) -> String {
-        var out = text
-        if let open = out.range(of: "<think>") {
-            if let close = out.range(of: "</think>", range: open.upperBound..<out.endIndex) {
-                out = String(out[..<open.lowerBound]) + String(out[close.upperBound...].drop { $0 == "\n" })
-            } else {
-                out = String(out[..<open.lowerBound])
-            }
-        }
+        var out = withoutThinking(text)
         guard !keepToolCalls else { return out }
         while let open = out.range(of: "<tool_call>") {
             if let close = out.range(of: "</tool_call>", range: open.upperBound..<out.endIndex) {
@@ -288,6 +281,25 @@ enum ReplyText {
             }
         }
         return out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : out
+    }
+
+    /// The text without any thinking. Every <think>…</think> goes, not only the first: an answer that went on after a
+    /// pause (or the model writing an empty one mid-answer) has more than one. A </think> before any <think> closes
+    /// thinking the template opened, so what's before it is thinking too; one still open hides the rest.
+    static func withoutThinking(_ text: String) -> String {
+        var out = text
+        if let close = out.range(of: "</think>"), (out.range(of: "<think>")?.lowerBound ?? out.endIndex) > close.lowerBound {
+            out = String(out[close.upperBound...].drop { $0 == "\n" })
+        }
+        while let open = out.range(of: "<think>") {
+            guard let close = out.range(of: "</think>", range: open.upperBound..<out.endIndex) else {
+                out = String(out[..<open.lowerBound])
+                break
+            }
+            let rest = out[close.upperBound...].drop { $0 == "\n" }
+            out = String(out[..<open.lowerBound]) + String(rest)
+        }
+        return out.replacingOccurrences(of: "</think>", with: "")
     }
 
     /// The thinking part, and whether it is still going.

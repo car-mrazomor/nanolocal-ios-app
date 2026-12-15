@@ -26,7 +26,7 @@ enum AgentFiles {
                         [("path", "string", ""), ("old", "string", ""), ("new", "string", ""), ("all", "boolean", "")], required: ["path", "old"]),
     ].joined(separator: "\n")
 
-    static let rules = "- Asked for a file (document, PDF, table, code), make it with write: it reaches the user in the chat. Don't paste it into your answer too. To email it, put its path in email_send's attachments.\n"
+    static let rules = "- Asked for a file (document, PDF, table, code), make it with write: it reaches the user in the chat. For a PDF, write a path ending in .pdf with the content in Markdown: the app makes the PDF itself, no code or other program is needed (you can't run code, and don't have to). Don't paste it into your answer too. To email it, put its path in email_send's attachments.\n"
 
     // MARK: Paths
 

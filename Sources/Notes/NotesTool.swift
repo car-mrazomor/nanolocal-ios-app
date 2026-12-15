@@ -3,7 +3,7 @@ import Foundation
 /// The model's notes tool (nanokit/notes.py tool_notes), on the notes kept on this phone.
 extension NotesStore {
     nonisolated static let toolSchema = ToolSchema.make("notes",
-        "The user's notes, lists and todos. action: list, search (query), read (note), add (title, content: Markdown, '- [ ] x' lines are a checklist; color; due_date for a reminder; repeat), append (note, content), check (note, item: number or text, done), update (note, fields), archive (note).",
+        "The user's notes, lists and todos (only when they ask about them). action: list, search (query), read (note), add (title, content: Markdown, '- [ ] x' lines are a checklist; color; due_date for a reminder; repeat), append (note, content), check (note, item: number or text, done), update (note, fields), archive (note).",
         [("action", "list|search|read|add|append|check|update|archive", ""), ("note", "string", "id or title"), ("query", "string", ""),
          ("title", "string", ""), ("content", "string", ""), ("item", "string", ""), ("done", "boolean", ""),
          ("color", "none|red|orange|yellow|green|blue|purple", ""), ("pinned", "boolean", ""), ("archived", "boolean", ""),
@@ -12,8 +12,22 @@ extension NotesStore {
     struct ToolError: Error { let message: String }
 
     /// Runs one call; the text goes back to the model. Throws what the model should be told went wrong.
-    func runTool(_ args: [String: Any]) throws -> String {
-        let action = args["action"] as? String ?? ""
+    func runTool(_ given: [String: Any]) throws -> String {
+        var args = given
+        var action = (args["action"] as? String ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        // Small models word calls loosely: no action (said by what's given), and the note as title, id or name.
+        if action.isEmpty {
+            action = args["content"] != nil && args["note"] == nil ? "add"
+                : args["query"] != nil ? "search"
+                : (args["note"] ?? args["title"] ?? args["id"]) != nil ? "read" : "list"
+        }
+        if ["create", "new", "write", "make"].contains(action) { action = "add" }
+        if ["show", "open", "get", "view"].contains(action) { action = "read" }
+        if ["find"].contains(action) { action = "search" }
+        if args["note"] == nil, action != "add", action != "update", let other = args["title"] ?? args["id"] ?? args["name"] {
+            args["note"] = other
+        }
+        if action == "search", args["query"] == nil, let q = args["note"] ?? args["title"] { args["query"] = "\(q)" }
         switch action {
         case "list":
             let archived = args["archived"] as? Bool ?? false
@@ -69,7 +83,7 @@ extension NotesStore {
         case "delete":
             throw ToolError(message: "deleting is for the user: tell them to delete it in Notes")
         default:
-            throw ToolError(message: "unknown action '\(action)'")
+            throw ToolError(message: "unknown action '\(action)': use list, search, read, add, append, check, update or archive")
         }
     }
 
