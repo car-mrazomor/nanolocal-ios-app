@@ -84,19 +84,29 @@ struct AttachedDocument: Equatable {
             }
         } else {
             guard let data = try? Data(contentsOf: url) else { throw LoadError.unreadable(name) }
-            // text only (code, Markdown, CSV…): a file that isn't text can't be read here
-            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
-                  !data.prefix(4096).contains(0) else { throw LoadError.notText(name) }
-            pages = [clean(text)]
+            // text only (code, Markdown, CSV…): a file that isn't text can't be read here. UTF-16 (a Windows
+            // text file, with its byte-order mark) is text too.
+            let utf16 = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
+            guard let text = utf16 ? String(data: data, encoding: .utf16)
+                    : (String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)),
+                  utf16 || !data.prefix(4096).contains(0) else { throw LoadError.notText(name) }
+            pages = [clean(text, keepIndent: true)]
         }
         guard pages.contains(where: { !$0.isEmpty }) else { throw LoadError.noText(name) }
         return AttachedDocument(name: name, isPDF: isPDF, pages: pages)
     }
 
-    /// Spaces and empty lines that only cost tokens: runs of spaces become one, three or more line breaks two.
-    static func clean(_ raw: String) -> String {
+    /// Spaces and empty lines that only cost tokens: runs of spaces become one, three or more line breaks two. A
+    /// text file keeps the spaces that start its lines (code's indentation means something).
+    static func clean(_ raw: String, keepIndent: Bool = false) -> String {
         var s = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        s = s.replacingOccurrences(of: "[ \\t\\u{00A0}]+", with: " ", options: .regularExpression)
+        if s.hasPrefix("\u{FEFF}") { s.removeFirst() }
+        if keepIndent {
+            s = s.replacingOccurrences(of: "[ \\t]+\n", with: "\n", options: .regularExpression)       // only the spaces that end a line
+            s = s.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
+            return s.trimmingCharacters(in: .newlines).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        }
+        s = s.replacingOccurrences(of: "[ \\t\u{00A0}]+", with: " ", options: .regularExpression)
         s = s.replacingOccurrences(of: " *\\n *", with: "\n", options: .regularExpression)
         s = s.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
         return s.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -15,7 +15,7 @@ public enum GGUFSettings {
     static let thinkKey = "nc.gguf.think"
     /// How hard a model that can think first (Qwen3, Qwen3.5…) does, as nanocode's /think: off answers at once.
     public static let thinkLevels = ["off", "low", "medium", "high"]
-    public static let thinkHelp = ["off": "answer right away", "low": "a little thinking", "medium": "the default",
+    public static let thinkHelp = ["off": "answer right away", "low": "a little thinking", "medium": "more thinking",
                                    "high": "think hard (slower)"]
 
     public static var think: String {
@@ -229,10 +229,14 @@ public final class LlamaEngine: ChatEngine, @unchecked Sendable {
             if let text = String(bytes: pending, encoding: .utf8) {
                 pending = []
                 if onToken(text) { stopped = true }
-            } else if pending.count > 8 {
-                let text = String(decoding: pending, as: UTF8.self)
-                pending = []
-                if onToken(text) { stopped = true }
+            } else {
+                // whole characters go on; only the start of one still to come waits (never a "�")
+                let cut = StreamCallbackBox.cutTail(pending)
+                if cut < pending.count {
+                    let text = String(decoding: pending.dropLast(cut), as: UTF8.self)
+                    pending = Array(pending.suffix(cut))
+                    if onToken(text) { stopped = true }
+                }
             }
             // The token goes into the context even when the reply stops here (a tool call's last piece), so the
             // context holds exactly the text it was given.
@@ -289,10 +293,17 @@ public final class LlamaEngine: ChatEngine, @unchecked Sendable {
         if temperature <= 0 {
             llama_sampler_chain_add(chain, llama_sampler_init_greedy())
         } else {
-            // Qwen's suggested settings: top-k 20, top-p 0.8 (0.95 when thinking), a little presence penalty.
+            // Qwen's suggested settings: top-k 20, top-p 0.8 (0.95 when thinking), a little presence penalty. The
+            // penalties go first (llama.cpp's own order): after top-p a sure next token is the only one left, and
+            // nothing could stop a loop. DRY stops the model copying a run of what it already wrote (a small model's
+            // "## 12. …, ## 13. …" over and over) without punishing words and code that rightly come again.
+            llama_sampler_chain_add(chain, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 256, 1.0, 0, 0.5))
+            let names: [String] = ["\n", ":", "\"", "*"]
+            var breakers: [UnsafePointer<CChar>?] = names.map { UnsafePointer(strdup($0)) }
+            llama_sampler_chain_add(chain, llama_sampler_init_dry(vocab, 0.8, 1.75, 3, Int32(nCtx), &breakers, breakers.count))
+            breakers.forEach { free(UnsafeMutablePointer(mutating: $0)) }
             llama_sampler_chain_add(chain, llama_sampler_init_top_k(20))
             llama_sampler_chain_add(chain, llama_sampler_init_top_p(thinking ? 0.95 : 0.8, 1))
-            llama_sampler_chain_add(chain, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.0, 0, 0.5))
             llama_sampler_chain_add(chain, llama_sampler_init_temp(temperature))
             llama_sampler_chain_add(chain, llama_sampler_init_dist(UInt32.random(in: 1...UInt32.max - 1)))
         }

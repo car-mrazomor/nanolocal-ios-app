@@ -329,7 +329,39 @@ public enum ModelDiscovery {
 /// Internal C callback trampoline for token streaming.
 final class StreamCallbackBox {
     let onToken: (String) -> Bool
+    /// The start of a character split between two pieces (č, ć, an emoji): held until the rest comes.
+    var pending: [UInt8] = []
     init(onToken: @escaping (String) -> Bool) { self.onToken = onToken }
+
+    /// A piece's bytes: whole characters go on, a cut one waits (never shown as "�").
+    func feed(_ bytes: UnsafeRawBufferPointer) -> Bool {
+        pending += bytes
+        if let text = String(bytes: pending, encoding: .utf8) {
+            pending = []
+            return onToken(text)
+        }
+        // only a cut character at the end is waited for (at most 3 bytes); anything else is sent as it is
+        let cut = Self.cutTail(pending)
+        let head = Array(pending.dropLast(cut))
+        pending = Array(pending.suffix(cut))
+        return head.isEmpty ? false : onToken(String(decoding: head, as: UTF8.self))
+    }
+
+    /// How many bytes at the end are the start of a character still to come (0 to 3).
+    static func cutTail(_ bytes: [UInt8]) -> Int {
+        guard !bytes.isEmpty else { return 0 }
+        for i in stride(from: bytes.count - 1, through: max(0, bytes.count - 3), by: -1) {
+            let b = bytes[i]
+            if b & 0xC0 == 0x80 { continue }                       // a continuation byte
+            let need = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1
+            return need > bytes.count - i ? bytes.count - i : 0
+        }
+        return 0
+    }
+
+    func flush() {
+        if !pending.isEmpty { _ = onToken(String(decoding: pending, as: UTF8.self)); pending = [] }
+    }
 }
 
 private func cErrorString<T>(_ tuple: T) -> String {
@@ -518,14 +550,14 @@ public final class Qwen4Engine: TensorFoldEngine, @unchecked Sendable {
             let b = Unmanaged<StreamCallbackBox>.fromOpaque(user!).takeUnretainedValue()
             var shouldStop = false
             if let bytes, len > 0 {
-                let data = UnsafeRawBufferPointer(start: bytes, count: len)
-                shouldStop = b.onToken(String(decoding: data, as: UTF8.self))
+                shouldStop = b.feed(UnsafeRawBufferPointer(start: bytes, count: len))
             }
             return shouldStop ? 1 : 0
         }
         let rc = prompt.withCString {
             tf_qwen4_chat(s, $0, strlen($0), maxTokens, temperature, piece, user, &raw)
         }
+        box.flush()
         Unmanaged<StreamCallbackBox>.fromOpaque(user).release()
         let fp = EngineMemory.footprint()
         return TurnStats(

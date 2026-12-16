@@ -360,6 +360,8 @@ final class NoteDraft {
     var showRemind = false
     private var savedAs = ""
     private var timer: Task<Void, Never>? = nil
+    /// Deleted: a save still waiting doesn't bring it back.
+    private var gone = false
     let store: NotesStore
 
     init(_ n: Note?, store: NotesStore, title: String = "", checklist: Bool = false) {
@@ -393,6 +395,7 @@ final class NoteDraft {
 
     func save() async {
         timer?.cancel(); timer = nil
+        guard !gone else { return }
         let empty = title.trimmingCharacters(in: .whitespaces).isEmpty
             && content.replacingOccurrences(of: #"- \[ \] ?"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && images.isEmpty
@@ -404,6 +407,12 @@ final class NoteDraft {
         n.dueDate = due.map(isoLocal); n.repeatRule = due != nil ? repeatRule : "none"; n.images = images
         let saved = store.replace(n)
         id = saved.id; savedAs = snap; state = "saved"
+    }
+
+    /// The note is being deleted: nothing more is saved.
+    func discard() {
+        gone = true
+        timer?.cancel(); timer = nil
     }
 
     /// The Checklist button: every line an item, or (all already are) plain lines again.
@@ -484,6 +493,7 @@ final class NotesHost {
 
     func deleteNote(_ d: NoteDraft) async {
         guard let id = d.id else { return }
+        d.discard()
         await notes.delete([id])
         noteDraft = nil
         toast("Note deleted", .success)

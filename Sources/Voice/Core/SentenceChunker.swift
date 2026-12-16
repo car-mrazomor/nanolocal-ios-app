@@ -15,6 +15,8 @@ struct SentenceChunker {
     static let earlyWords = 6
     private var buffer = ""
     private var first = true
+    /// Inside a ``` code block: its lines aren't read out.
+    private var inCode = false
 
     /// Feed a streamed piece; returns the sentences completed by it, already cleaned for speech.
     mutating func push(_ text: String) -> [String] {
@@ -34,7 +36,12 @@ struct SentenceChunker {
                     .filter { $0.contains(where: \.isLetter) }.count >= Self.earlyClauseWords
             }
             if cut {
-                let sentence = Self.speakable(String(buffer[..<next]))
+                let piece = String(buffer[..<next])
+                let fences = piece.components(separatedBy: "```").count - 1
+                let wasCode = inCode
+                if fences % 2 == 1 { inCode.toggle() }
+                // code (a fence line, or anything between fences) is skipped
+                let sentence = fences == 0 && !wasCode ? Self.speakable(piece) : ""
                 if !sentence.isEmpty { out.append(sentence); first = false }
                 buffer.removeSubrange(..<next)
                 scan = buffer.startIndex
@@ -42,7 +49,7 @@ struct SentenceChunker {
                 scan = next
             }
         }
-        if first, let end = Self.earlyWordsEnd(buffer) {
+        if first, !inCode, !buffer.contains("`"), let end = Self.earlyWordsEnd(buffer) {
             let piece = Self.speakable(String(buffer[..<end]))
             if !piece.isEmpty { out.append(piece); first = false }
             buffer.removeSubrange(..<end)
@@ -75,13 +82,14 @@ struct SentenceChunker {
 
     /// End of answer: returns whatever is left, cleaned, or nil if nothing speakable remains.
     mutating func flush() -> String? {
-        let rest = Self.speakable(buffer)
+        let rest = inCode || buffer.contains("```") ? "" : Self.speakable(buffer)
         buffer = ""
         first = true
+        inCode = false
         return rest.isEmpty ? nil : rest
     }
 
-    mutating func reset() { buffer = ""; first = true }
+    mutating func reset() { buffer = ""; first = true; inCode = false }
 
     /// Strips markdown so the synthesizer does not read symbols aloud.
     /// Returns "" when nothing pronounceable is left (rules, fences, blank lines).

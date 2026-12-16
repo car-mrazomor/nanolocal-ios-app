@@ -171,8 +171,11 @@ struct LocalSidebar: View {
             PopItem(label: "Open") { chat.open(c); close() },
             PopItem(label: "Rename") { newTitle = c.title; renaming = c },
             PopItem(label: "Export Markdown") {
+                // a name Files and other apps take: no / \ : or line breaks, never empty
+                let name = c.title.replacingOccurrences(of: #"[/\\:*?"<>|\n\r\t]+"#, with: "-", options: .regularExpression)
+                    .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".-")))
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent(
-                    (c.title.replacingOccurrences(of: "/", with: "-").prefix(60)) + ".md")
+                    (name.isEmpty ? "chat" : String(name.prefix(60))) + ".md")
                 try? ChatStore.markdown(c).write(to: url, atomically: true, encoding: .utf8)
                 share = url
             },

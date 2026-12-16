@@ -91,6 +91,9 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
             toolReply = "<tool_call>\n{\"name\": \"email_read\", \"arguments\": {\"uid\": 1, \"folder\": \"INBOX\"}}\n</tool_call>"
         } else if let last = prompt.components(separatedBy: "---").last, let call = Self.agentCall(last.lowercased()) {
             toolReply = "<tool_call>\n" + call + "\n</tool_call>"
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("repeat yourself") {
+            // a small model's loop: the same part again and again (the chat must stop it)
+            toolReply = "# Parsing XML\n\n" + (1...30).map { "## \($0). Using `xml` with `lxml` (for complex XML with XPath)\n\n```python\nimport xml.etree.ElementTree as ET\n\net = ET.parse('data.xml')\nroot = et.getroot()\nprint(root.find('.//element').text)\n```\n\n" }.joined()
         } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("research") {
             let q = last.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60)
             toolReply = "<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"\(q)\"}}\n</tool_call>"

@@ -257,7 +257,11 @@ struct ChatScreen: View {
         }
         .onChange(of: voice.transcript) { _, heard in input = heard }
         // the app leaving the screen pauses an answer (no GPU in the background); back, it goes on
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in chat.appLeaving() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            chat.appLeaving()
+            // a note being typed is saved now, not in a moment (the app may not come back)
+            if let d = notes.noteDraft { Task { await d.save() } }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             chat.appBack()
             takeInbox()

@@ -128,7 +128,8 @@ struct ChatAttachment: Identifiable, Equatable {
     /// A picture: saved (at most 1600 px), a thumbnail, and the text in it. Call it off the main thread.
     static func picture(_ data: Data, name: String?) -> ChatAttachment? {
         guard let img = UIImage(data: data) else { return nil }
-        let scaled = img.scaled(maxSide: 1600)
+        // on white: a JPEG has no transparency (a see-through PNG would turn black, its dark text unreadable)
+        let scaled = img.flattened(maxSide: 1600)
         let file = UUID().uuidString.lowercased() + ".jpg"
         try? scaled.jpegData(compressionQuality: 0.85)?.write(to: folder.appendingPathComponent(file), options: .atomic)
         let text = recognizeText(scaled)
@@ -143,6 +144,7 @@ struct ChatAttachment: Identifiable, Equatable {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
+        request.automaticallyDetectsLanguage = true          // not only English: č, ć, š, ž, đ…
         try? VNImageRequestHandler(cgImage: cg, orientation: image.cgOrientation).perform([request])
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
@@ -215,6 +217,21 @@ extension UIImage {
         let s = CGSize(width: (size.width * k).rounded(), height: (size.height * k).rounded())
         let f = UIGraphicsImageRendererFormat(); f.scale = 1
         return UIGraphicsImageRenderer(size: s, format: f).image { _ in draw(in: CGRect(origin: .zero, size: s)) }
+    }
+
+    /// Up to `maxSide`, drawn upright on white with no transparency (for a JPEG).
+    func flattened(maxSide: CGFloat) -> UIImage {
+        let side = max(size.width, size.height)
+        let k = side > maxSide ? maxSide / side : 1
+        let s = CGSize(width: max(1, (size.width * k).rounded()), height: max(1, (size.height * k).rounded()))
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        f.opaque = true
+        return UIGraphicsImageRenderer(size: s, format: f).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: s))
+            draw(in: CGRect(origin: .zero, size: s))
+        }
     }
 
     var cgOrientation: CGImagePropertyOrientation {

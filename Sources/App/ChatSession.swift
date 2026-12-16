@@ -93,6 +93,11 @@ final class ChatSession: ObservableObject {
                 afterNobody = nil
                 DispatchQueue.main.async { self.finishNobody(); next() }
             }
+            // the context size changed while it answered: loaded again with it now
+            if phase == .ready, reloadWhenReady {
+                reloadWhenReady = false
+                DispatchQueue.main.async { if self.phase == .ready { self.reload() } }
+            }
             // the chat on screen was deleted while it answered: a new one once the answer has stopped
             if phase == .ready, forgotten {
                 DispatchQueue.main.async {
@@ -105,6 +110,8 @@ final class ChatSession: ObservableObject {
     }
     /// The chat on screen was deleted mid-answer: nothing of it is saved again.
     private var forgotten = false
+    /// The context size changed mid-answer: the model is loaded again after it.
+    private var reloadWhenReady = false
     /// A Nobody chat (nanocode's temporary chat, Odysseus's "Nobody"): no memory or skills, never saved or listed.
     /// Leaving it (a new chat, another chat, its marker) ends it for good.
     @Published private(set) var nobody = false { didSet { AgentContext.nobody = nobody; toolsSent = false } }
@@ -289,7 +296,10 @@ final class ChatSession: ObservableObject {
     func setGGUFContext(_ tokens: Int) {
         UserDefaults.standard.set(tokens, forKey: GGUFSettings.contextKey)
         objectWillChange.send()
-        if gguf != nil, phase == .ready || phase.isFailure { reload() }
+        guard gguf != nil else { return }
+        // mid-answer (or mid-load): loaded again with it once that's over, so the engine and the chat agree
+        if phase == .generating || phase == .loading { reloadWhenReady = true }
+        else if phase == .ready || phase.isFailure { reload() }
     }
 
     /// The brain button: how hard the model thinks (off, low, medium, high), from the next message on.
@@ -1067,6 +1077,9 @@ final class ChatSession: ObservableObject {
         let isAutochat = autochatPrompt() != nil
         let toolStop = StopFlag()
         let heard = ReplyBox()
+        // the whole reply, for the loop check (at each new line)
+        let written = ReplyBox()
+        let looped = StopFlag()
 
         queue.async {
             #if canImport(llama)
@@ -1095,7 +1108,9 @@ final class ChatSession: ObservableObject {
                 } else if tools {
                     heard.text += piece
                 }
-                return flag.isStopped || toolStop.isStopped
+                written.text += piece
+                if piece.contains("\n"), ReplyText.looping(written.text) { looped.isStopped = true }
+                return flag.isStopped || toolStop.isStopped || looped.isStopped
             }
             // While the answer is still being read out: what the next turn starts with, whatever is said.
             if !isAutochat { self.primeLater(eng) }
@@ -1142,6 +1157,11 @@ final class ChatSession: ObservableObject {
                         }
                     }
                     return
+                }
+                // caught repeating itself: stopped, and said so (asking again usually goes better)
+                if looped.isStopped, !stopped, stats.rc == 0 {
+                    EventLog.add("reply stopped: it was repeating itself")
+                    self.messages.append(ChatMessage(role: .note, text: "Stopped: the model started repeating itself. Ask again, or in other words."))
                 }
                 if step > 0, stats.rc == 0, index < self.messages.count, !self.agentSources.isEmpty {
                     self.messages[index].sources = self.agentSources

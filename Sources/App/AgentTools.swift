@@ -272,6 +272,26 @@ enum AgentTools {
 
 /// A reply's parts: the thinking (<think>…</think>), the tool calls (<tool_call>…</tool_call>) and the answer.
 enum ReplyText {
+    /// A reply caught in a loop (a small model writing the same part again and again, "## 12. …", "## 13. …"):
+    /// the last 100 characters of it, numbers aside, came again and again in the last 4000. Text that is mostly
+    /// numbers or symbols (a table of figures) doesn't count.
+    static func looping(_ text: String) -> Bool {
+        guard text.count >= 400 else { return false }
+        let tail = String(text.suffix(4000).filter { !$0.isNumber })
+        let probe = String(tail.suffix(100))
+        guard probe.count == 100, probe.filter(\.isLetter).count >= 25 else { return false }
+        var starts: [Int] = []
+        var from = tail.startIndex
+        while let r = tail.range(of: probe, range: from..<tail.endIndex) {
+            starts.append(tail.distance(from: tail.startIndex, to: r.lowerBound))
+            from = tail.index(after: r.lowerBound)          // overlapping too: a line shorter than the probe
+        }
+        guard starts.count >= 4 else { return false }
+        // a whole part copied (many lines): 4 times is a loop; one line again and again: 25 (a long numbered list is fine)
+        let period = (starts.last! - starts.first!) / (starts.count - 1)
+        return starts.count >= (period >= 160 ? 4 : 25)
+    }
+
     /// The answer as it should be read or spoken: without the thinking, and without tool calls unless asked.
     static func visible(_ text: String, keepToolCalls: Bool = false) -> String {
         var out = withoutThinking(text)

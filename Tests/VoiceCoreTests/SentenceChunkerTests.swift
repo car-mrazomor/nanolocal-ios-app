@@ -62,3 +62,25 @@ final class SentenceChunkerTests: XCTestCase {
         XCTAssertEqual(chunker.push("One two three four five six seven "), ["One two three four five six"])
     }
 }
+
+final class SentenceChunkerCodeTests: XCTestCase {
+    /// Code blocks aren't read out; the words around them are.
+    func testCodeBlockSkipped() {
+        var c = SentenceChunker()
+        let text = "Here is how to do it.\n```python\nimport xml.etree.ElementTree as ET\nroot = ET.parse('a.xml').getroot()\n```\nThat reads the file. Then print it.\n"
+        var said: [String] = []
+        var i = text.startIndex
+        while i < text.endIndex {
+            let j = text.index(i, offsetBy: 3, limitedBy: text.endIndex) ?? text.endIndex
+            said += c.push(String(text[i..<j]))
+            i = j
+        }
+        if let rest = c.flush() { said.append(rest) }
+        let all = said.joined(separator: " ")
+        XCTAssertFalse(all.contains("import"), all)
+        XCTAssertFalse(all.contains("parse"), all)
+        XCTAssertTrue(all.contains("Here is how to do it"), all)
+        XCTAssertTrue(all.contains("That reads the file"), all)
+        XCTAssertTrue(all.contains("Then print it"), all)
+    }
+}
