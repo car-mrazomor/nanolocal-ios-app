@@ -89,7 +89,7 @@ enum AgentFiles {
     /// Runs one call: (summary for the chat, text for the model).
     static func run(_ name: String, _ a: [String: Any], budget: Int) async throws -> (String, String) {
         // (a small model may say file, filename or name for path, and text or body for content)
-        let raw = ((a["path"] ?? a["file"] ?? a["filename"] ?? a["name"]) as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = pathArg(a)
         let fm = FileManager.default
         switch name {
         case "read":
@@ -129,7 +129,7 @@ enum AgentFiles {
             guard url != root else { throw Failure(message: "give a file name, not the folder") }
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue { throw Failure(message: "\(raw) is a folder") }
-            let content = (a["content"] ?? a["text"] ?? a["body"]) as? String ?? ""
+            let content = fileText(a["content"] ?? a["text"] ?? a["body"], pdf: url.pathExtension.lowercased() == "pdf")
             guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw Failure(message: "write needs content: the whole text of the file (Markdown for a PDF)")
             }
@@ -219,10 +219,55 @@ enum PDFMaker {
 
 /// The Markdown a model writes, as HTML: headings, paragraphs, lists (and checklists), quotes, code, tables, rules,
 /// bold, italic, code spans and links.
+extension AgentFiles {
+    /// The file a call names (path, file, filename or name).
+    static func pathArg(_ a: [String: Any]) -> String {
+        ((a["path"] ?? a["file"] ?? a["filename"] ?? a["name"]) as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A file's text as a small model sends it, set right: a list of lines is joined; escaped twice (a literal \n
+    /// and no real line break) it's unescaped; a PDF's Markdown wrapped whole in a ``` fence comes out of it.
+    static func fileText(_ value: Any?, pdf: Bool) -> String {
+        var t = (value as? [Any])?.map { "\($0)" }.joined(separator: "\n") ?? (value as? String) ?? ""
+        if !t.contains("\n"), t.components(separatedBy: "\\n").count > 2 {
+            t = t.replacingOccurrences(of: "\\r\\n", with: "\n").replacingOccurrences(of: "\\n", with: "\n")
+                .replacingOccurrences(of: "\\t", with: "\t").replacingOccurrences(of: "\\\"", with: "\"")
+        }
+        if pdf {
+            let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("```"), trimmed.hasSuffix("```"), let nl = trimmed.firstIndex(of: "\n") {
+                let inner = trimmed[trimmed.index(after: nl)...].dropLast(3)
+                if !inner.contains("```") { t = String(inner) }
+            }
+        }
+        return t
+    }
+}
+
 enum MarkdownHTML {
     static func escape(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    /// Markdown's escapes: \* \_ \# \[ … are the character itself (as an entity, so no rule after takes it as
+    /// emphasis or a link). The text is HTML-escaped already: \&lt; is "<".
+    static func backslashes(_ t: String) -> String {
+        guard t.contains("\\") else { return t }
+        var out = ""
+        var it = t.makeIterator()
+        while let ch = it.next() {
+            guard ch == "\\" else { out.append(ch); continue }
+            guard let n = it.next() else { out.append(ch); break }
+            if n == "&" {                                     // \&lt; \&gt; \&amp; \&quot;: the entity alone
+                out.append(n)
+            } else if let a = n.asciiValue, (33...47).contains(a) || (58...64).contains(a) || (91...96).contains(a) || (123...126).contains(a) {
+                out += "&#\(a);"
+            } else {
+                out.append(ch); out.append(n)
+            }
+        }
+        return out
     }
 
     static func inline(_ s: String) -> String {
@@ -231,7 +276,7 @@ enum MarkdownHTML {
         let parts = s.components(separatedBy: "`")
         for (i, part) in parts.enumerated() {
             if i % 2 == 1 && i < parts.count - 1 { out += "<code>" + escape(part) + "</code>"; continue }
-            var t = escape(i % 2 == 1 ? "`" + part : part)
+            var t = backslashes(escape(i % 2 == 1 ? "`" + part : part))
             t = t.replacingOccurrences(of: #"!?\[([^\]]+)\]\((https?://[^)\s]+)\)"#, with: "<a href=\"$2\">$1</a>", options: .regularExpression)
             t = t.replacingOccurrences(of: #"\*\*(.+?)\*\*|__(.+?)__"#, with: "<b>$1$2</b>", options: .regularExpression)
             t = t.replacingOccurrences(of: #"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])|(?<!\w)_(?!\s)(.+?)(?<!\s)_(?!\w)"#, with: "<i>$1$2</i>", options: .regularExpression)

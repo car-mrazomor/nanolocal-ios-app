@@ -90,18 +90,15 @@ enum AgentTools {
         guard let open = visible.range(of: "<tool_call>"),
               let close = visible.range(of: "</tool_call>", range: open.upperBound..<visible.endIndex) else { return nil }
         let body = visible[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data = body.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let name = obj["name"] as? String else {
-            return Call(name: "", arguments: ["raw": body])
-        }
-        var args = obj["arguments"] as? [String: Any] ?? [:]
-        if args.isEmpty, let text = obj["arguments"] as? String, let d = text.data(using: .utf8),
-           let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-            args = parsed
-        }
-        return Call(name: name, arguments: args)
+        if let c = parseCall(body) { return c }
+        // unreadable even repaired: the name, if it can be made out, so the model is told what to fix
+        return Call(name: "", arguments: ["raw": body, "tool": guessName(body) ?? ""])
     }
+
+    static func parseCall(_ raw: String) -> Call? {
+        ToolCallText.parse(raw).map { Call(name: $0.name, arguments: $0.arguments) }
+    }
+    static func guessName(_ raw: String) -> String? { ToolCallText.guessName(raw) }
 
     /// Runs one call. `budget`: characters the result may take (what's left of the context).
     static func run(_ call: Call, budget: Int) async -> Outcome {
@@ -184,8 +181,11 @@ enum AgentTools {
                            response: "\(title)\n\(u)\n\n" + (text.isEmpty ? "(no readable text on this page)" : text),
                            source: WebSource(title: title, url: u))
         default:
+            let guessed = call.arguments["tool"] as? String ?? ""
             return failed(call.name.isEmpty
-                ? "That tool call wasn't valid JSON. Use exactly: <tool_call>{\"name\": \"web_search\", \"arguments\": {\"query\": \"…\"}}</tool_call>"
+                ? (guessed.isEmpty
+                    ? "That tool call wasn't valid JSON. Use exactly: <tool_call>{\"name\": \"web_search\", \"arguments\": {\"query\": \"…\"}}</tool_call>"
+                    : "Your \(guessed) call wasn't valid JSON, so it didn't run. Call it again as one JSON object: {\"name\": \"\(guessed)\", \"arguments\": {…}}. Inside a string, write each line break as \\n and each \" as \\\", and nothing outside the object.")
                 : "There is no tool called \(call.name). The tools are " + ((enabled ? ["web_search", "read_page"] : []) + ToolGroup.enabled.flatMap(\.tools) + (Mail.config != nil ? MailTools.names.sorted() : [])).joined(separator: ", ") + ".")
         }
     }
@@ -243,10 +243,11 @@ enum AgentTools {
             let action = NotesStore.normalized(call.arguments).action
             let what = (call.arguments["note"] as? String) ?? (call.arguments["title"] as? String) ?? (call.arguments["query"] as? String) ?? ""
             return ("note", "Notes", action + (what.isEmpty ? "" : " · " + what))
-        case "read": return ("file", "Read", call.arguments["path"] as? String ?? "")
-        case "write": return ("file", "Write", call.arguments["path"] as? String ?? "")
-        case "edit": return ("pencil", "Edit", call.arguments["path"] as? String ?? "")
-        case "remember": return ("brain", (call.arguments["forget"] as? Bool ?? false) ? "Forget" : "Remember", call.arguments["fact"] as? String ?? "")
+        case "read": return ("file", "Read", AgentFiles.pathArg(call.arguments))
+        case "write": return ("file", "Write", AgentFiles.pathArg(call.arguments))
+        case "edit": return ("pencil", "Edit", AgentFiles.pathArg(call.arguments))
+        case "remember": return ("brain", Memory.isForget(call.arguments) ? "Forget" : "Remember",
+                                 (call.arguments["fact"] ?? call.arguments["text"] ?? call.arguments["content"] ?? call.arguments["memory"]) as? String ?? "")
         case "map": return ("globe", "Map", WorldMap.placeArg(call.arguments) ?? "")
         case "calculate": return ("term", "Calculate", String((call.arguments["code"] as? String ?? "").prefix(60)))
         case "calendar": return ("clock", "Calendar", ([call.arguments["action"] as? String, call.arguments["title"] as? String].compactMap { $0 }).joined(separator: " · "))
@@ -272,6 +273,29 @@ enum AgentTools {
 
 /// A reply's parts: the thinking (<think>…</think>), the tool calls (<tool_call>…</tool_call>) and the answer.
 enum ReplyText {
+    /// A tool call being written (opened, not yet closed, outside the thinking): what's in it so far.
+    static func pendingToolCall(_ text: String) -> String? {
+        let t = withoutThinking(text)
+        guard let open = t.range(of: "<tool_call>", options: .backwards) else { return nil }
+        let rest = t[open.upperBound...]
+        return rest.contains("</tool_call>") ? nil : String(rest)
+    }
+
+    /// What a call being written will do, for the step shown while it's written ("Write: report.pdf"), from the
+    /// name and the short arguments already there.
+    static func pendingLabel(_ partial: String) -> String? {
+        guard let name = ToolCallText.guessName(partial) else { return nil }
+        var args: [String: Any] = [:]
+        for key in ["path", "file", "query", "place", "title", "url", "action", "note", "to", "subject", "names"] {
+            if let r = partial.range(of: "\"\(key)\"\\s*:\\s*\"([^\"\\n]{1,80})\"", options: .regularExpression),
+               let v = partial[r].split(separator: "\"", omittingEmptySubsequences: false).dropFirst(3).first {
+                args[key] = String(v)
+            }
+        }
+        let l = AgentTools.label(AgentTools.Call(name: name, arguments: args))
+        return l.subject.isEmpty ? l.title : l.title + ": " + l.subject
+    }
+
     /// A reply caught in a loop (a small model writing the same part again and again, "## 12. …", "## 13. …"):
     /// the last 100 characters of it, numbers aside, came again and again in the last 4000. Text that is mostly
     /// numbers or symbols (a table of figures) doesn't count.
@@ -332,5 +356,101 @@ enum ReplyText {
             return (String(text[open.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines), true)
         }
         return (String(text[open.upperBound..<close.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines), false)
+    }
+}
+
+/// A tool call's text, read forgivingly.
+enum ToolCallText {
+    /// A call's JSON as a small model writes it, made readable: stray <tool_call> tags and ``` fences go, the
+    /// object is what's between the first { and the last }, and broken JSON is repaired (a raw line break or a "
+    /// inside a string, a Markdown \* escape, a trailing comma, a call cut off before its last }).
+    static func parse(_ raw: String) -> (name: String, arguments: [String: Any])? {
+        var b = raw.replacingOccurrences(of: "</?tool_call>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^\s*```[A-Za-z]*\s*$"#, with: "", options: .regularExpression)
+        guard let start = b.firstIndex(of: "{") else { return nil }
+        b = String(b[start...])
+        if let end = b.lastIndex(of: "}") { b = String(b[...end]) }
+        for text in [b, JSONRepair.repair(b)] {
+            guard let d = text.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: d, options: [.fragmentsAllowed])) as? [String: Any] else { continue }
+            guard let name = (obj["name"] ?? obj["function"] ?? obj["tool"]) as? String, !name.isEmpty else { continue }
+            let given = obj["arguments"] ?? obj["parameters"] ?? obj["args"] ?? obj["input"]
+            var args = given as? [String: Any] ?? [:]
+            if args.isEmpty, let t = given as? String {
+                for a in [t, JSONRepair.repair(t)] {
+                    if let d = a.data(using: .utf8), let p = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] { args = p; break }
+                }
+            }
+            // {"name": "write", "path": …}: the arguments written beside the name
+            if given == nil { args = obj.filter { !["name", "function", "tool"].contains($0.key) } }
+            return (name, args)
+        }
+        return nil
+    }
+
+    /// The tool's name in a call that isn't readable.
+    static func guessName(_ raw: String) -> String? {
+        guard let r = raw.range(of: #""(?:name|function)"\s*:\s*"([A-Za-z_]+)""#, options: .regularExpression) else { return nil }
+        return raw[r].split(separator: "\"").dropFirst(2).first.map(String.init)
+    }
+}
+
+/// JSON as a small model writes it, mended: inside strings a raw line break or tab is escaped, a " that doesn't end
+/// the string (what follows isn't , } ] or :) is escaped, and an escape JSON doesn't have (Markdown's \* or \_)
+/// keeps its backslash; outside them a comma before } or ] goes; a string or bracket left open is closed.
+enum JSONRepair {
+    static func repair(_ text: String) -> String {
+        let c = Array(text)
+        var out = ""
+        var stack: [Character] = []
+        var inString = false
+        var i = 0
+        func nextNonSpace(_ from: Int) -> Int {
+            var j = from
+            while j < c.count, c[j].isWhitespace { j += 1 }
+            return j
+        }
+        while i < c.count {
+            let ch = c[i]
+            if inString {
+                if ch == "\\" {
+                    let n: Character? = i + 1 < c.count ? c[i + 1] : nil
+                    if let n, "\"\\/bfnrt".contains(n) { out.append(ch); out.append(n); i += 2; continue }
+                    if n == "u", i + 5 < c.count, c[(i + 2)...(i + 5)].allSatisfy(\.isHexDigit) { out.append(ch); i += 1; continue }
+                    out += "\\\\"; i += 1; continue                  // \* → \\*: the backslash is text
+                }
+                if ch == "\"" {
+                    // the end of the string only if what follows fits: , then a key or the end, or : } ] or nothing
+                    let j = nextNonSpace(i + 1)
+                    var ends = j >= c.count || c[j] == "}" || c[j] == "]" || c[j] == ":"
+                    if !ends, c[j] == "," {
+                        let k = nextNonSpace(j + 1)
+                        ends = k >= c.count || c[k] == "\"" || c[k] == "}" || c[k] == "]"
+                            || (stack.last == "[" && (c[k] == "{" || c[k] == "[" || c[k].isNumber || c[k] == "-" || c[k] == "t" || c[k] == "f" || c[k] == "n"))
+                    }
+                    if ends { inString = false; out.append(ch) } else { out += "\\\"" }
+                    i += 1; continue
+                }
+                if ch == "\n" { out += "\\n" } else if ch == "\r" { out += "\\r" } else if ch == "\t" { out += "\\t" }
+                else { out.append(ch) }
+                i += 1; continue
+            }
+            switch ch {
+            case "\"": inString = true; out.append(ch)
+            case "{", "[": stack.append(ch); out.append(ch)
+            case "}", "]":
+                while out.last?.isWhitespace == true { out.removeLast() }
+                if out.last == "," { out.removeLast() }
+                if !stack.isEmpty { stack.removeLast() }
+                out.append(ch)
+            default: out.append(ch)
+            }
+            i += 1
+        }
+        if inString { out.append("\"") }
+        while out.last?.isWhitespace == true { out.removeLast() }
+        if out.last == "," { out.removeLast() }
+        for open in stack.reversed() { out.append(open == "{" ? "}" : "]") }
+        return out
     }
 }

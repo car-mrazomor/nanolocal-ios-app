@@ -93,7 +93,7 @@ struct FileStepExtras: View {
         var seen = Set<String>(), out: [URL] = []
         for s in steps where (s.tool == "write" || s.tool == "edit") && !s.running && s.summary != "Error" {
             guard let a = s.args.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
-                  let path = (a["path"] ?? a["file"] ?? a["filename"] ?? a["name"]) as? String, let url = try? AgentFiles.resolve(path), url != AgentFiles.root else { continue }
+                  case let path = AgentFiles.pathArg(a), !path.isEmpty, let url = try? AgentFiles.resolve(path), url != AgentFiles.root else { continue }
             if seen.insert(url.path).inserted { out.append(url) }
         }
         return out

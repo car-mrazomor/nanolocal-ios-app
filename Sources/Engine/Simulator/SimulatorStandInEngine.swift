@@ -91,6 +91,9 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
             toolReply = "<tool_call>\n{\"name\": \"email_read\", \"arguments\": {\"uid\": 1, \"folder\": \"INBOX\"}}\n</tool_call>"
         } else if let last = prompt.components(separatedBy: "---").last, let call = Self.agentCall(last.lowercased()) {
             toolReply = "<tool_call>\n" + call + "\n</tool_call>"
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("broken pdf") {
+            // a small model's PDF call: the tag twice, raw line breaks and quotes in the JSON (the app must mend it)
+            toolReply = "Sure, making it now.\n<tool_call>\n<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"laundry.pdf\", \"content\": \"# Laundry\n\nSort \"whites\" first, then wash at 40.\n\n- whites\n- colours\n- \\*delicates\\* by hand\"}}\n</tool_call>"
         } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("repeat yourself") {
             // a small model's loop: the same part again and again (the chat must stop it)
             toolReply = "# Parsing XML\n\n" + (1...30).map { "## \($0). Using `xml` with `lxml` (for complex XML with XPath)\n\n```python\nimport xml.etree.ElementTree as ET\n\net = ET.parse('data.xml')\nroot = et.getroot()\nprint(root.find('.//element').text)\n```\n\n" }.joined()

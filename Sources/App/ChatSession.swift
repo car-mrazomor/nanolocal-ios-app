@@ -1093,6 +1093,12 @@ final class ChatSession: ObservableObject {
                         EventLog.add(String(format: "first token %.2f s after turn start", Date().timeIntervalSince(self.turnStartedAt)))
                     }
                     self.messages[index].text += piece
+                    // a tool call being written (a whole document for a PDF takes a while): its step shows now
+                    if tools, piece.contains("\"") || piece.contains(">"),
+                       let partial = ReplyText.pendingToolCall(self.messages[index].text) {
+                        let label = ReplyText.pendingLabel(partial) ?? "Preparing a tool"
+                        if self.typingLabel != label { self.typingLabel = label }
+                    }
                     // Voice reads the answer, not the thinking before it.
                     let visible = Self.visibleText(self.messages[index].text)
                     if visible.count > self.spokenChars {
@@ -1117,8 +1123,12 @@ final class ChatSession: ObservableObject {
             DispatchQueue.main.async {
                 let stopped = flag.isStopped
                 if stats.rc == 0 { self.contextUsed = stats.contextTokens }
-                if toolStop.isStopped, !stopped, stats.rc == 0, index < self.messages.count,
-                   let call = AgentTools.call(in: self.messages[index].text) {
+                // a call the model ended without its </tool_call> (it stopped by itself, not at the length limit): run too
+                let reply = index < self.messages.count ? self.messages[index].text : ""
+                let unclosed = tools && !toolStop.isStopped && stats.generatedTokens < maxTokens
+                    && ReplyText.pendingToolCall(reply) != nil
+                if toolStop.isStopped || unclosed, !stopped, stats.rc == 0, index < self.messages.count,
+                   let call = AgentTools.call(in: unclosed ? reply + "\n</tool_call>" : reply) {
                     self.runTool(call, step: step, flag: flag)
                     return
                 }
@@ -1278,7 +1288,8 @@ final class ChatSession: ObservableObject {
             } else {
                 outcome = await AgentTools.run(call, budget: budget)
                 // The same call failing the same way again: it won't work a third time.
-                let key = call.name + " " + (row.args)
+                // (an unreadable call is the same failure whatever its text: two in a row are enough)
+                let key = call.name.isEmpty ? "unreadable " + (call.arguments["tool"] as? String ?? "") : call.name + " " + (row.args)
                 if outcome.summary == "Error" {
                     if key == lastFailedCall {
                         toolsOver = true

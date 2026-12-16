@@ -25,6 +25,11 @@ final class Memory {
     /// The same facts, readable from the model's thread.
     nonisolated static let copy = Locked<[Fact]>([])
 
+    /// forget: true, or as a small model may write it ("true", 1, "yes").
+    nonisolated static func isForget(_ a: [String: Any]) -> Bool {
+        a["forget"] as? Bool ?? ["true", "1", "yes"].contains("\(a["forget"] ?? "")".lowercased())
+    }
+
     /// Most it gives the model: the newest facts, up to this many characters.
     nonisolated static let promptChars = 1800
 
@@ -122,7 +127,7 @@ final class Memory {
         let fact = ((a["fact"] ?? a["text"] ?? a["content"] ?? a["memory"]) as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !fact.isEmpty else { return ("Error", "Error: give the fact to remember") }
         // forget: true, or as a small model may write it ("true", 1, "yes")
-        let forget = a["forget"] as? Bool ?? ["true", "1", "yes"].contains("\(a["forget"] ?? "")".lowercased())
+        let forget = Self.isForget(a)
         if forget {
             guard let f = closest(fact) else { return ("Not found", "nothing like that is remembered") }
             remove(f.id)

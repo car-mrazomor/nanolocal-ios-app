@@ -773,6 +773,8 @@ struct MessageRow: View {
                 if streaming { LocalTyping(label: ChatSession.thinkingText(text)?.open == true ? "Thinking" : typing) }
             } else {
                 LocalAIBubble(id: id, text: text, sources: sources, model: model, time: time, streaming: streaming, maxWidth: maxWidth, actions: actions)
+                // words first, then a tool call being written: its step shows under them
+                if streaming, ReplyText.pendingToolCall(text) != nil { LocalTyping(label: typing) }
             }
         case .note: MetaLine(text: text)
         case .tool: EmptyView()
