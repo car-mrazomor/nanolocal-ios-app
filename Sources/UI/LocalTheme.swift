@@ -15,10 +15,7 @@ import SwiftUI
         }
         // Random theme at launch (Settings → Look): a fresh start of the app (closed for good, not just left)
         // picks one of the others. This runs once per process, so coming back to the app changes nothing.
-        if UserDefaults.standard.bool(forKey: randomKey),
-           let name = t.allThemes.map(\.name).filter({ $0 != t.spec.name }).randomElement() {
-            t.pick(name)
-        }
+        if UserDefaults.standard.bool(forKey: randomKey) { ThemeShuffle.shuffle(t) }
         #if DEBUG
         if let name = ProcessInfo.processInfo.environment["NANOCODE_DEV_THEME"] { t.pick(name) }
         #endif

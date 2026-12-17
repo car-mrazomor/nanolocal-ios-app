@@ -21,7 +21,7 @@ enum AgentTools {
     struct Outcome {
         let summary: String
         let detail: String
-        let response: String
+        var response: String
         let source: WebSource?
     }
 
@@ -87,8 +87,10 @@ enum AgentTools {
     /// The first tool call in a reply (outside its thinking), if it finished one.
     static func call(in reply: String) -> Call? {
         let visible = ReplyText.visible(reply, keepToolCalls: true)
-        guard let open = visible.range(of: "<tool_call>"),
-              let close = visible.range(of: "</tool_call>", range: open.upperBound..<visible.endIndex) else { return nil }
+        // the first call closed, from the last <tool_call> before its close (a call started over: the whole one)
+        guard let first = visible.range(of: "<tool_call>"),
+              let close = visible.range(of: "</tool_call>", range: first.upperBound..<visible.endIndex),
+              let open = visible.range(of: "<tool_call>", options: .backwards, range: first.lowerBound..<close.lowerBound) else { return nil }
         let body = visible[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
         if let c = parseCall(body) { return c }
         // unreadable even repaired: the name, if it can be made out, so the model is told what to fix
@@ -100,9 +102,20 @@ enum AgentTools {
     }
     static func guessName(_ raw: String) -> String? { ToolCallText.guessName(raw) }
 
+    /// Whether a call's result can be long (a page, a search, a file or mail read, notes listed).
+    static func readsIn(_ call: Call) -> Bool {
+        switch call.name {
+        case "write", "edit", "remember", "map", "more_tools", "email_send", "email_draft": return false
+        case "notes": return !["add", "append", "check", "update", "archive"].contains(NotesStore.normalized(call.arguments).action)
+        default: return true
+        }
+    }
+
     /// Runs one call. `budget`: characters the result may take (what's left of the context).
     static func run(_ call: Call, budget: Int) async -> Outcome {
-        if budget < 400 {
+        // Short of room only matters for a call that reads something in: writing a file or a note, a map, a fact
+        // to remember, an email sent, all answer in a line.
+        if budget < 400, readsIn(call) {
             return Outcome(summary: "Context full", detail: "", response: "The context is nearly full. Don't call more tools: write your final answer now with what you have.", source: nil)
         }
         if !enabled && (call.name == "web_search" || call.name == "read_page") {
@@ -385,7 +398,78 @@ enum ToolCallText {
             if given == nil { args = obj.filter { !["name", "function", "tool"].contains($0.key) } }
             return (name, args)
         }
-        return nil
+        return loose(b)
+    }
+
+    /// The keys a call's one long text goes in (a file's content, a note's or an email's body).
+    static let longKeys = ["content", "text", "body", "new_string", "new_text", "message"]
+
+    /// A call too broken to repair, read field by field: the name, the short values ("path": "a.pdf"), numbers and
+    /// true/false, and the one long text: from its key to its closing " (the last before the short fields that end
+    /// the call, or before the call's own closing braces). Its escapes are undone where they're JSON's and kept
+    /// where they're Markdown's. A "Key": "value" inside the long text stays text.
+    static func loose(_ b: String) -> (name: String, arguments: [String: Any])? {
+        guard let name = guessName(b) else { return nil }
+        let ns = b as NSString
+        let all = NSRange(location: 0, length: ns.length)
+        let short = try! NSRegularExpression(pattern: #""([A-Za-z_]+)"\s*:\s*(?:"((?:[^"\\\n]|\\.){0,300})"|(true|false|-?\d+(?:\.\d+)?))"#)
+        let longRx = try! NSRegularExpression(pattern: "\"(" + longKeys.joined(separator: "|") + ")\"\\s*:\\s*\"")
+        let longMatch = longRx.firstMatch(in: b, range: all)
+        let longStart = longMatch.map { $0.range.location + $0.range.length }
+        // where the call's closing braces begin
+        var tail = ns.length
+        if let r = b.range(of: #"[\s}\]]*$"#, options: .regularExpression) { tail = (String(b[..<r.lowerBound]) as NSString).length }
+        var args: [String: Any] = [:]
+        func take(_ m: NSTextCheckingResult) {
+            let key = ns.substring(with: m.range(at: 1))
+            guard !["name", "function", "tool", "arguments", "parameters"].contains(key), !longKeys.contains(key) else { return }
+            if m.range(at: 2).location != NSNotFound { args[key] = unescape(ns.substring(with: m.range(at: 2))); return }
+            let v = ns.substring(with: m.range(at: 3))
+            args[key] = v == "true" ? true : v == "false" ? false : (Int(v) as Any? ?? Double(v) as Any? ?? v)
+        }
+        let matches = short.matches(in: b, range: all)
+        // before the long text: all fields; after it, only those that end the call, from the last one back
+        for m in matches where longStart == nil || m.range.location < longStart! { take(m) }
+        if let start = longStart, let key = longMatch.map({ ns.substring(with: $0.range(at: 1)) }) {
+            var end = tail
+            for m in matches.reversed() where m.range.location > start {
+                let between = ns.substring(with: NSRange(location: m.range.location + m.range.length, length: max(0, end - m.range.location - m.range.length)))
+                guard between.trimmingCharacters(in: CharacterSet(charactersIn: " \n\t,}")).isEmpty else { break }
+                take(m)
+                end = m.range.location
+            }
+            // the long text ends at its closing " (with the comma before a field after it)
+            var text = ns.substring(with: NSRange(location: start, length: max(0, end - start)))
+            if let r = text.range(of: #""?\s*,?\s*\}*\s*$"#, options: .regularExpression) { text = String(text[..<r.lowerBound]) }
+            args[key] = unescape(text)
+        }
+        return (name, args)
+    }
+
+    /// JSON's escapes undone (\n \t \" \\ \/ \uXXXX); any other backslash stays (Markdown's \* is text).
+    static func unescape(_ t: String) -> String {
+        guard t.contains("\\") else { return t }
+        var out = ""
+        let c = Array(t)
+        var i = 0
+        while i < c.count {
+            if c[i] == "\\", i + 1 < c.count {
+                let n = c[i + 1]
+                switch n {
+                case "n": out.append("\n"); i += 2; continue
+                case "t": out.append("\t"); i += 2; continue
+                case "r": i += 2; continue
+                case "\"", "\\", "/": out.append(n); i += 2; continue
+                case "u" where i + 5 < c.count:
+                    if let v = UInt32(String(c[(i + 2)...(i + 5)]), radix: 16), let u = Unicode.Scalar(v) {
+                        out.unicodeScalars.append(u); i += 6; continue
+                    }
+                default: break
+                }
+            }
+            out.append(c[i]); i += 1
+        }
+        return out
     }
 
     /// The tool's name in a call that isn't readable.
@@ -404,11 +488,33 @@ enum JSONRepair {
         var out = ""
         var stack: [Character] = []
         var inString = false
+        var isKey = false                                   // the string open is a key (it ends before a :)
         var i = 0
         func nextNonSpace(_ from: Int) -> Int {
             var j = from
             while j < c.count, c[j].isWhitespace { j += 1 }
             return j
+        }
+        // at k a "key": (a short name, then its :)
+        func keyAhead(_ k: Int) -> Bool {
+            var j = k + 1
+            while j < c.count, j - k < 40, c[j] != "\"", c[j] != "\n" { j += 1 }
+            guard j < c.count, c[j] == "\"", j > k + 1 else { return false }
+            let n = nextNonSpace(j + 1)
+            return n < c.count && c[n] == ":"
+        }
+        // at j a } or ] that, with what follows, only closes (the end of a value: "…"} or "…"}} at the call's end,
+        // or "…"}, "next": …); a } inside the text is followed by more text
+        func closesAll(_ j: Int) -> Bool {
+            var n = j
+            var closers = 0
+            while n < c.count, c[n] == "}" || c[n] == "]" || c[n].isWhitespace {
+                if !c[n].isWhitespace { closers += 1 }
+                n += 1
+            }
+            if n >= c.count || closers >= stack.count { return true }   // the end, or the whole call closed
+            if c[n] == "," { let k = nextNonSpace(n + 1); return k >= c.count || (c[k] == "\"" && keyAhead(k)) || c[k] == "{" }
+            return false
         }
         while i < c.count {
             let ch = c[i]
@@ -420,13 +526,20 @@ enum JSONRepair {
                     out += "\\\\"; i += 1; continue                  // \* → \\*: the backslash is text
                 }
                 if ch == "\"" {
-                    // the end of the string only if what follows fits: , then a key or the end, or : } ] or nothing
+                    // the end of the string only if what follows fits: a key ends before its :, a value before
+                    // } ] the end, or a , and then the next key ("…": ) or value
                     let j = nextNonSpace(i + 1)
-                    var ends = j >= c.count || c[j] == "}" || c[j] == "]" || c[j] == ":"
-                    if !ends, c[j] == "," {
-                        let k = nextNonSpace(j + 1)
-                        ends = k >= c.count || c[k] == "\"" || c[k] == "}" || c[k] == "]"
-                            || (stack.last == "[" && (c[k] == "{" || c[k] == "[" || c[k].isNumber || c[k] == "-" || c[k] == "t" || c[k] == "f" || c[k] == "n"))
+                    var ends: Bool
+                    if isKey {
+                        ends = j >= c.count || c[j] == ":"
+                    } else {
+                        ends = j >= c.count || ((c[j] == "}" || c[j] == "]") && closesAll(j))
+                        if !ends, c[j] == "," {
+                            let k = nextNonSpace(j + 1)
+                            ends = k >= c.count || c[k] == "}" || c[k] == "]"
+                                || (stack.last == "{" && c[k] == "\"" && keyAhead(k))
+                                || (stack.last == "[" && (c[k] == "\"" || c[k] == "{" || c[k] == "[" || c[k].isNumber || c[k] == "-" || c[k] == "t" || c[k] == "f" || c[k] == "n"))
+                        }
                     }
                     if ends { inString = false; out.append(ch) } else { out += "\\\"" }
                     i += 1; continue
@@ -436,13 +549,18 @@ enum JSONRepair {
                 i += 1; continue
             }
             switch ch {
-            case "\"": inString = true; out.append(ch)
+            case "\"":
+                let before = out.last(where: { !$0.isWhitespace })
+                isKey = stack.last == "{" && (before == "{" || before == ",")
+                inString = true; out.append(ch)
             case "{", "[": stack.append(ch); out.append(ch)
             case "}", "]":
+                guard !stack.isEmpty else { i += 1; continue }    // one too many: dropped
                 while out.last?.isWhitespace == true { out.removeLast() }
                 if out.last == "," { out.removeLast() }
-                if !stack.isEmpty { stack.removeLast() }
+                stack.removeLast()
                 out.append(ch)
+                if stack.isEmpty { return out }               // the call is whole: what's after it goes
             default: out.append(ch)
             }
             i += 1

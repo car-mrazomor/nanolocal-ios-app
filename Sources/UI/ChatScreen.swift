@@ -83,6 +83,7 @@ struct ChatScreen: View {
                                 back: fromSettings && w != .settings ? { fromSettings = false; withAnimation(.easeOut(duration: 0.2)) { window = .settings } } : nil) {
                     switch w {
                     case .theme: ThemeWindow()
+                    case .themeShuffle: ThemeShuffleWindow()
                     case .chats: ChatsList(chat: chat, close: { withAnimation(.easeOut(duration: 0.2)) { window = nil } })
                     case .appIcon: ScrollView { LocalIconPicker().padding(2) }.frame(maxHeight: 520)
                     case .files: FilesList()
@@ -96,6 +97,7 @@ struct ChatScreen: View {
                             fromSettings = true
                             switch next {
                             case .theme: withAnimation(.easeOut(duration: 0.2)) { window = .theme }
+                            case .themeShuffle: withAnimation(.easeOut(duration: 0.2)) { window = .themeShuffle }
                             case .appIcon: withAnimation(.easeOut(duration: 0.2)) { window = .appIcon }
                             case .models: showModels = true
                             case .acknowledgements: showAcknowledgements = true
@@ -208,6 +210,7 @@ struct ChatScreen: View {
             switch v {
             case "settings": window = .settings
             case "theme": window = .theme
+            case "themeshuffle": window = .themeShuffle
             case "models": showModels = true
             case "chats": window = .chats
             case "side": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { setSide(true) }
@@ -493,10 +496,14 @@ struct ChatScreen: View {
                 // where the end is: nanocode's scroll listener (pinned = within 80, the button past 160)
                 .onPreferenceChange(ChatEndY.self) { y in
                     let from = max(0, y - height)
-                    spot.fromBottom = from
+                    spot.moved(from)
                     if (from > 160) != showDown { showDown = from > 160 }
                 }
                 .scrollDismissesKeyboard(.interactively)
+                // your own scrolling (what takes the chat off the end)
+                .simultaneousGesture(DragGesture(minimumDistance: 6)
+                    .onChanged { _ in spot.touched = Date() }
+                    .onEnded { _ in spot.touched = Date() })
                 // nanocode's #chat mask: messages fade out over the last 14px above the composer, as they scroll under it
                 .mask {
                     VStack(spacing: 0) {
@@ -530,6 +537,7 @@ struct ChatScreen: View {
                                images: msg.images, files: msg.files, time: msg.time,
                                streaming: chat.peek == nil && chat.phase == .generating && msg.id == chat.messages.last?.id,
                                model: chat.modelShort, typing: chat.typingLabel, maxWidth: maxW, actions: actions)
+                        .equatable()
                 }
             }
             Color.clear.frame(height: 16).id("end")
@@ -747,8 +755,16 @@ struct Welcome: View {
 
 // MARK: - Messages
 
-/// One message, from plain values (so it's drawn again whenever its text grows).
-struct MessageRow: View {
+/// One message, from plain values. Equatable on what it shows (the actions' closures do the same thing every time): a row that didn't change isn't
+/// laid out again while the reply below it is written.
+struct MessageRow: View, Equatable {
+    static func == (a: MessageRow, b: MessageRow) -> Bool {
+        a.id == b.id && a.role == b.role && a.text == b.text && a.sources == b.sources && a.images == b.images
+            && a.files == b.files && a.time == b.time && a.streaming == b.streaming && a.model == b.model
+            && (!a.streaming || a.typing == b.typing) && a.maxWidth == b.maxWidth
+            && a.actions.enabled == b.actions.enabled && a.actions.canFork == b.actions.canFork
+    }
+
     let id: UUID
     let role: ChatMessage.Role
     let text: String
@@ -898,7 +914,7 @@ struct LocalAIBubble: View {
                     editing = false
                     actions.editReply(id, draft)
                 } cancel: { editing = false }
-            } else if !answer.isEmpty { MarkdownView(text: answer) }
+            } else if !answer.isEmpty { MarkdownView(text: LinkText.shorten(answer)) }
             if !sources.isEmpty { SourcesRow(sources: sources).padding(.top, 8) }
             if !streaming && !editing && theme.bubbles.copy && !answer.isEmpty {
                 ReplyFooter(id: id, answer: answer, actions: actions) { draft = answer; editing = true }
@@ -1004,7 +1020,10 @@ struct SourcesRow: View {
                     Link(destination: url) {
                         HStack(spacing: 4) {
                             Text("\(i + 1)").font(theme.font(10, .bold)).foregroundStyle(p.red.color)
-                            Text(s.host).font(theme.font(11)).foregroundStyle(p.fg.alpha(0.7).color).lineLimit(1)
+                            // a long host (find-and-update.company-information.service.gov.uk) shortened: a chip
+                            // can't be wider than the bubble
+                            Text(LinkText.short(s.host, limit: 28)).font(theme.font(11)).foregroundStyle(p.fg.alpha(0.7).color)
+                                .lineLimit(1).truncationMode(.middle)
                         }
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .background(p.panel.color, in: Capsule())
@@ -1395,8 +1414,18 @@ private struct PeekBar: View {
 /// How far the chat is from its end, read while scrolling (not state: it changes every frame).
 final class ScrollSpot {
     var fromBottom: CGFloat = 0
-    /// nanocode's stick(): within 80 of the end, the chat follows what's written.
-    var pinned: Bool { fromBottom < 80 }
+    /// nanocode's stick(): the chat follows what's written while it's at the end. Only your own scrolling takes it
+    /// away (a reply growing, or the scroll to your message still on its way, doesn't); back within 80 of the end, it
+    /// follows again.
+    var pinned = true
+    /// When your finger last moved the chat.
+    var touched = Date.distantPast
+
+    func moved(_ from: CGFloat) {
+        fromBottom = from
+        if from < 80 { pinned = true }
+        else if Date().timeIntervalSince(touched) < 1.5 { pinned = false }   // you scrolled (or flicked) up
+    }
 }
 
 /// The y of the chat's end in the scroll view.
@@ -1430,7 +1459,9 @@ private struct StickToEnd: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear { DispatchQueue.main.async { end() } }
-            .onChange(of: chat.chatID) { _, _ in DispatchQueue.main.async { end() } }
+            // another chat opened (its messages, not its id: a new chat gets its id when its first answer is saved,
+            // and that mustn't pull you down from where you're reading)
+            .onChange(of: chat.messages.first?.id) { _, _ in DispatchQueue.main.async { end() } }
             .onChange(of: chat.peek?.id) { _, _ in DispatchQueue.main.async { end() } }
             .onChange(of: tick) { _, _ in end() }
             // the reply is followed only while you're at the end (scrolled up to read, it stays there, as the page);
@@ -1455,6 +1486,7 @@ private struct StickToEnd: ViewModifier {
     }
 
     private func end(animated: Bool = false) {
+        spot.pinned = true
         if animated { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) } }
         else { proxy.scrollTo("end", anchor: .bottom) }
     }

@@ -2,11 +2,11 @@ import SwiftUI
 import AVFoundation
 
 enum LocalWindow: Equatable {
-    case settings, theme, chats, appIcon, files, tools, memory, skills, scheduled
+    case settings, theme, chats, appIcon, files, tools, memory, skills, scheduled, themeShuffle
 
     var icon: String {
         switch self {
-        case .theme: return "palette"
+        case .theme, .themeShuffle: return "palette"
         case .chats: return "chat"
         case .appIcon: return "image"
         case .files: return "folder"
@@ -21,6 +21,7 @@ enum LocalWindow: Equatable {
     var title: String {
         switch self {
         case .theme: return "Theme"
+        case .themeShuffle: return "Themes to shuffle"
         case .chats: return "Chats"
         case .appIcon: return "App icon"
         case .files: return "Files"
@@ -88,8 +89,13 @@ struct LocalSettings: View {
     @ObservedObject var chat: ChatSession
     @AppStorage(ToolLook.key) private var toolLook = "nanocode"
     @AppStorage(LocalTheme.randomKey) private var randomTheme = false
+    @AppStorage(LocalPattern.autoKey) private var autoPattern = false
+    @AppStorage(ThemeShuffle.autoKey) private var autoTheme = false
+    @AppStorage(ThemeShuffle.everyKey) private var themeEvery = ThemeShuffle.defaultEvery
+    @AppStorage(ThemeShuffle.poolKey) private var themePool = ""
+    @AppStorage(LocalPattern.everyKey) private var patternEvery = LocalPattern.defaultEvery
     @ObservedObject var voice: VoiceChat
-    enum Next { case theme, appIcon, models, acknowledgements, check, lastCheck, email, emailSetup, tools, memory, skills, scheduled }
+    enum Next { case theme, themeShuffle, appIcon, models, acknowledgements, check, lastCheck, email, emailSetup, tools, memory, skills, scheduled }
     let open: (Next) -> Void
 
     var body: some View {
@@ -105,7 +111,8 @@ struct LocalSettings: View {
                         Image(uiImage: LocalLook.logo(theme)).resizable().scaledToFit().frame(width: 26, height: 20)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Theme").font(theme.font(13.6)).foregroundStyle(p.fg.color)
-                            Text(theme.spec.name).font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color)
+                            Text(theme.allThemes.first { $0.name == theme.spec.name }?.label ?? theme.spec.name)
+                                .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color)
                         }
                         Spacer()
                         Button("Theme…") { open(.theme) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
@@ -121,9 +128,82 @@ struct LocalSettings: View {
                         Button("App icon…") { open(.appIcon) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
                     }
                     .padding(.top, 10)
-                    toggle("Random theme at launch", "Each time the app starts fresh (closed, not just left), it picks another theme at random.",
+                    // the background pattern (nanocode's Theme → Pattern)
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Pattern").font(theme.font(13.6)).foregroundStyle(p.fg.color)
+                            Text(LocalPattern.title(theme.spec.pattern) + (LocalPattern.isDefault(theme) ? " · the theme's own" : ""))
+                                .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color)
+                        }
+                        Spacer()
+                        Menu {
+                            ForEach(LocalPattern.all, id: \.id) { pat in
+                                Button { LocalPattern.set(pat.id, theme) } label: {
+                                    if pat.id == theme.spec.pattern { Label(pat.title, systemImage: "checkmark") } else { Text(pat.title) }
+                                }
+                            }
+                        } label: { valueChip(LocalPattern.title(theme.spec.pattern)) }
+                    }
+                    .padding(.top, 10)
+                    FlowRow(spacing: 8) {
+                        Button("New pattern") { LocalPattern.shuffle(theme) }
+                            .buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                        Button("Theme's pattern") { LocalPattern.reset(theme) }
+                            .buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                            .disabled(LocalPattern.isDefault(theme)).opacity(LocalPattern.isDefault(theme) ? 0.5 : 1)
+                    }
+                    .padding(.top, 4)
+                    toggle("Change pattern automatically", "A new pattern at random every \(patternEvery == 1 ? "minute" : "\(patternEvery) minutes") while the app is open.",
+                           $autoPattern)
+                        .padding(.top, 6)
+                    if autoPattern {
+                        HStack {
+                            Text("Every").font(theme.font(13.6)).foregroundStyle(p.fg.color)
+                            Spacer()
+                            Menu {
+                                ForEach(LocalPattern.everyChoices, id: \.self) { m in
+                                    Button { patternEvery = m } label: {
+                                        let t = m == 1 ? "1 minute" : "\(m) minutes"
+                                        if m == patternEvery { Label(t, systemImage: "checkmark") } else { Text(t) }
+                                    }
+                                }
+                            } label: { valueChip(patternEvery == 1 ? "1 min" : "\(patternEvery) min") }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    toggle("Change theme automatically", "Another theme every \(themeEvery == 1 ? "minute" : "\(themeEvery) minutes") while the app is open, from the themes you choose.",
+                           $autoTheme)
+                        .padding(.top, 6)
+                    if autoTheme {
+                        HStack {
+                            Text("Every").font(theme.font(13.6)).foregroundStyle(p.fg.color)
+                            Spacer()
+                            Menu {
+                                ForEach(LocalPattern.everyChoices, id: \.self) { m in
+                                    Button { themeEvery = m } label: {
+                                        let t = m == 1 ? "1 minute" : "\(m) minutes"
+                                        if m == themeEvery { Label(t, systemImage: "checkmark") } else { Text(t) }
+                                    }
+                                }
+                            } label: { valueChip(themeEvery == 1 ? "1 min" : "\(themeEvery) min") }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    toggle("Random theme at launch", "Each time the app starts fresh (closed, not just left), it picks another theme at random, from the themes you choose.",
                            $randomTheme)
                         .padding(.top, 6)
+                    if autoTheme || randomTheme {
+                        let n = ThemeShuffle.pool(themePool).intersection(theme.allThemes.map(\.name)).count
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Themes to shuffle").font(theme.font(13.6)).foregroundStyle(p.fg.color)
+                                Text(n == 0 ? "All \(theme.allThemes.count)" : "\(n) chosen").font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color)
+                            }
+                            Spacer()
+                            Button("Choose…") { open(.themeShuffle) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                        }
+                        .padding(.vertical, 4)
+                    }
                     toggle("Compact tool steps", "Tool calls as one-line rows (nanolocal's first look) instead of nanocode's thread.",
                            Binding(get: { toolLook == "compact" }, set: { toolLook = $0 ? "compact" : "nanocode" }))
                         .padding(.top, 6)

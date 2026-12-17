@@ -110,6 +110,8 @@ public struct TurnStats: Sendable {
     public var peakFootprintBytes: UInt64 = 0
     public var currentFootprintBytes: UInt64 = 0
     public var errorName: String = ""
+    /// The reply ended because the context was full, not because it was done (it goes on after room is made).
+    public var cutByContext = false
     /// From a load: what the stats line should say about it (fast mode's expert source when it is not the 2-bit file).
     public var note: String = ""
 }

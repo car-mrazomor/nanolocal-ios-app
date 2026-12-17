@@ -155,9 +155,12 @@ public final class LlamaEngine: ChatEngine, @unchecked Sendable {
         let forced: [UInt8] = hasThink && !thinking ? Array("<think>\n\n</think>\n\n".utf8) : []
 
         // What's new since the context was last filled; the whole chat again when its layout changed. A chat too
-        // long for the context loses its oldest turns, but never the system message or this question.
+        // long for the context makes room (TurnRoom): never the system message, the user's question or this turn.
         var full: [UInt8] = []
         var tokens: [llama_token] = []
+        // room kept for the reply (a quarter of the context, at least 256): only 64, a long answer after the tools
+        // read pages ends mid-sentence when the context fills
+        var reserve = min(maxTokens, max(256, nCtx / 4))
         while true {
             full = format(turns, addAssistant: true) + forced
             if !held.isEmpty, full.starts(with: held) {
@@ -170,7 +173,7 @@ public final class LlamaEngine: ChatEngine, @unchecked Sendable {
                     held = []
                 }
             }
-            if nPast + tokens.count + 64 <= nCtx { break }
+            if nPast + tokens.count + reserve <= nCtx { break }
             // Too long: first the earlier replies lose their thinking (what Qwen's own template does with past
             // turns), then the oldest turns go.
             if let i = turns.indices.first(where: { turns[$0].0 == "assistant" && turns[$0].1.contains("</think>") }) {
@@ -180,13 +183,14 @@ public final class LlamaEngine: ChatEngine, @unchecked Sendable {
                 held = []
                 continue
             }
-            if turns.count > 3 {
-                turns.removeSubrange(1...2)
+            if TurnRoom.makeRoom(&turns) {
                 llama_memory_clear(llama_get_memory(ctx), true)
                 nPast = 0
                 held = []
                 continue
             }
+            // nothing more can go: the reply makes do with less room (it goes on in another turn if it fills it)
+            if reserve > 64 { reserve = 64; continue }
             // Too long even on its own: the chat stays as it was (read again in full next time).
             turns = before
             if !held.isEmpty, !full.starts(with: held) || nPast == 0 {
@@ -272,6 +276,7 @@ public final class LlamaEngine: ChatEngine, @unchecked Sendable {
         var stats = TurnStats(rc: 0)
         stats.promptTokens = tokens.count
         stats.generatedTokens = generated
+        stats.cutByContext = !stopped && generated >= limit && limit < maxTokens
         stats.prefillSeconds = prefill
         stats.decodeSeconds = decodeSeconds
         stats.prefillTokPerSec = prefill > 0 ? Double(tokens.count) / prefill : 0

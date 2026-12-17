@@ -253,7 +253,7 @@ struct ThreadLine: View {
                 .frame(width: 2, height: max(0, bottom - top))
                 .offset(x: 5, y: top)
             if streaming {
-                TimelineView(.animation) { ctx in
+                TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
                     let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8
                     let (y, o) = synapse(t)
                     Circle().fill(color.color).frame(width: 4, height: 4)
@@ -291,7 +291,7 @@ struct NodeDot: View {
     var body: some View {
         ZStack {
             if running {
-                TimelineView(.animation) { ctx in
+                TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
                     let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.5) / 1.5
                     let k = 0.5 - 0.5 * cos(2 * .pi * t)
                     Circle().fill(p.red.alpha(0.2 - 0.1 * k).color).frame(width: 8 + 2 * (2 + 3 * k), height: 8 + 2 * (2 + 3 * k))
@@ -443,7 +443,7 @@ struct Triangle: Shape {
 struct Ring: View {
     let color: Color
     var body: some View {
-        TimelineView(.animation) { ctx in
+        TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
             let turn = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
             ZStack {
                 Circle().inset(by: 1).stroke(color.opacity(0.3), lineWidth: 2)

@@ -21,6 +21,8 @@ struct RootView: View {
             theme.bg.ignoresSafeArea()
             ChatScreen()
         }
+        .modifier(PatternRotation())
+        .modifier(ThemeRotation())
         .preferredColorScheme(theme.scheme)
         .tint(theme.accent)
         // the window too: what the system shows over the app (the gallery, Photos, Files, Share) in the theme's

@@ -143,6 +143,11 @@ final class ChatSession: ObservableObject {
     private var toolsSentFor = ""
     /// Times this answer started over in short because the context was full (a few are allowed, not one).
     private var refits = 0
+    /// Times this answer went on after the context cut it off.
+    private var continued = 0
+    /// The last answer was stopped with its tool call undone: the next question says so to the model, so it
+    /// doesn't go back to it.
+    private var droppedTask = false
     nonisolated static let maxRefits = 3
     /// The pages read during one answer, shown under it.
     private var agentSources: [WebSource] = []
@@ -152,6 +157,12 @@ final class ChatSession: ObservableObject {
     /// The tools are over for this answer (the limit, or the same call failing again): another call ends it.
     private var toolsOver = false
     private var lastFailedCall = ""
+    /// This answer's calls that worked (name and arguments) and what they gave: the same call again isn't run.
+    private var doneCalls: [String: AgentTools.Outcome] = [:]
+    /// Why the tools are over, when it isn't the model calling too many: the note says so.
+    private var overWhy: String?
+    /// Files written in this answer, by path: written again, the model is told it's done.
+    private var writtenPaths: [String: Int] = [:]
     private var pushedAnswer = false
     /// What the dots say before the first word of an answer.
     @Published private(set) var typingLabel = ChatSession.readingLabel
@@ -171,6 +182,8 @@ final class ChatSession: ObservableObject {
     /// when the app is back.
     private var pausedForBackground = false
     private var resume: (() -> Void)?
+    /// A reply cut off by the full context: room is made, and it goes on.
+    nonisolated static let goOnPrompt = "(Your reply was cut off: the context filled up.) Continue it exactly where it stopped, without repeating what you already wrote."
     nonisolated static let continuePrompt = "(The app was in the background, which paused you.) Continue your answer exactly where it stopped, without repeating what you already wrote."
 
     private let queue = DispatchQueue(label: "tensorfold.engine.serial", qos: .userInitiated)
@@ -1020,6 +1033,10 @@ final class ChatSession: ObservableObject {
             pendingTranscript = nil
             text = "Earlier in this chat:\n" + earlier + "\n\nThe user now says:\n" + rawText
         }
+        if reuse == nil, droppedTask {
+            droppedTask = false
+            text = "(The request before this one was stopped: its tool call didn't work. Leave it, unless the user asks for it again.)\n\n" + text
+        }
         let tools = autochatPrompt() == nil
         if step == 0 {
             agentSources = []
@@ -1028,6 +1045,10 @@ final class ChatSession: ObservableObject {
             pushedAnswer = false
             toolsOver = false
             lastFailedCall = ""
+            doneCalls = [:]
+            writtenPaths = [:]
+            overWhy = nil
+            continued = 0
             if reuse == nil { refits = 0 }
         }
         // The context nearly full (a 4K model fills it in a few turns): before it overflows, the model starts over
@@ -1086,7 +1107,11 @@ final class ChatSession: ObservableObject {
             (eng as? LlamaEngine)?.thinking = thinking
             (eng as? LlamaEngine)?.thinkBudget = thinkBudget
             #endif
-            let stats = eng.generate(prompt: text, maxTokens: maxTokens, temperature: temperature) { piece in
+            // What's written reaches the screen in batches (the first piece at once, then at most every 50 ms): each
+            // change to the chat lays it out again, and a token at a time is most of the phone's work besides the model.
+            // The checks below (a tool call ended, a loop) still see every piece.
+            let batch = UIBatch()
+            let show: (String) -> Void = { piece in
                 DispatchQueue.main.async {
                     guard index < self.messages.count else { return }
                     if self.messages[index].text.isEmpty {
@@ -1107,6 +1132,9 @@ final class ChatSession: ObservableObject {
                         self.onAssistantPiece?(new)
                     }
                 }
+            }
+            let stats = eng.generate(prompt: text, maxTokens: maxTokens, temperature: temperature) { piece in
+                if let chunk = batch.add(piece) { show(chunk) }
                 // A finished tool call ends the reply here: the tool runs, then the model goes on.
                 if tools, piece.contains(">") {
                     heard.text += piece
@@ -1118,6 +1146,8 @@ final class ChatSession: ObservableObject {
                 if piece.contains("\n"), ReplyText.looping(written.text) { looped.isStopped = true }
                 return flag.isStopped || toolStop.isStopped || looped.isStopped
             }
+            // the rest of what was written, before the turn's end is handled (the same queue: in order)
+            if let rest = batch.rest() { show(rest) }
             // While the answer is still being read out: what the next turn starts with, whatever is said.
             if !isAutochat { self.primeLater(eng) }
             DispatchQueue.main.async {
@@ -1125,7 +1155,15 @@ final class ChatSession: ObservableObject {
                 if stats.rc == 0 { self.contextUsed = stats.contextTokens }
                 // a call the model ended without its </tool_call> (it stopped by itself, not at the length limit): run too
                 let reply = index < self.messages.count ? self.messages[index].text : ""
-                let unclosed = tools && !toolStop.isStopped && stats.generatedTokens < maxTokens
+                // The context filled up mid-reply: room is made and the reply goes on (twice at most)
+                if stats.cutByContext, !stopped, !looped.isStopped, stats.rc == 0, !toolStop.isStopped,
+                   self.continued < 2, index < self.messages.count {
+                    self.continued += 1
+                    EventLog.add("reply cut off by the full context: going on (\(self.continued))")
+                    self.runTurn(prompt: Self.goOnPrompt, reuse: index, flag: flag, step: step)
+                    return
+                }
+                let unclosed = tools && !toolStop.isStopped && stats.generatedTokens < maxTokens && !stats.cutByContext
                     && ReplyText.pendingToolCall(reply) != nil
                 if toolStop.isStopped || unclosed, !stopped, stats.rc == 0, index < self.messages.count,
                    let call = AgentTools.call(in: unclosed ? reply + "\n</tool_call>" : reply) {
@@ -1167,6 +1205,9 @@ final class ChatSession: ObservableObject {
                         }
                     }
                     return
+                }
+                if stats.cutByContext, !stopped, stats.rc == 0, !toolStop.isStopped {
+                    self.messages.append(ChatMessage(role: .note, text: "The reply was cut off: the context is full. Start a new chat" + (isGGUF ? ", or pick a bigger context in Settings." : ".")))
                 }
                 // caught repeating itself: stopped, and said so (asking again usually goes better)
                 if looped.isStopped, !stopped, stats.rc == 0 {
@@ -1260,7 +1301,8 @@ final class ChatSession: ObservableObject {
             phase = .ready
             typingLabel = Self.readingLabel
             status = "stopped"
-            messages.append(ChatMessage(role: .note, text: "Stopped: the model kept calling tools instead of answering. Try asking again in other words."))
+            messages.append(ChatMessage(role: .note, text: overWhy ?? "Stopped: the model kept calling tools instead of answering. Try asking again in other words."))
+            if overWhy == nil { droppedTask = true }
             onAssistantDone?()
             persist()
             return
@@ -1278,19 +1320,45 @@ final class ChatSession: ObservableObject {
         // What's left of the context, less room for the answer, at about 3 characters a token.
         // (Short of room, a result still gets a fair share: the next turn starts over in short to make room for it.)
         let room = Int(Double(contextLimit) * Self.capCharsPerToken * 0.25)
-        let budget = max((contextLimit - contextUsed - 1200) * 3, gguf == nil ? room : 0)
+        // (a GGUF model makes room too: older results are cut short, the question stays; see TurnRoom)
+        let budget = max((contextLimit - contextUsed - 1200) * 3, room)
         Task {
             var outcome: AgentTools.Outcome
             if step >= AgentTools.maxSteps {
                 toolsOver = true
                 outcome = AgentTools.Outcome(summary: "Limit reached", detail: "",
                                              response: "That's \(AgentTools.maxSteps) tool calls: don't call more, write your final answer now.", source: nil)
+            } else if let done = doneCalls[call.name + " " + row.args], !call.name.isEmpty {
+                // the very same call again (a small model writing the same PDF three times): not run, and once is enough
+                toolsOver = true
+                overWhy = "Stopped: the model kept repeating a step that had already worked (it's done, above)."
+                outcome = AgentTools.Outcome(summary: "Already done", detail: done.detail,
+                                             response: "That exact call already ran: " + done.response + "\nDon't call it again. Answer the user now.", source: nil)
             } else {
                 outcome = await AgentTools.run(call, budget: budget)
+                if outcome.summary == "Context full" {
+                    // said once already: the tools are over
+                    if lastFailedCall == "context full" { toolsOver = true }
+                    lastFailedCall = "context full"
+                } else if outcome.summary != "Error" {
+                    doneCalls[call.name + " " + row.args] = outcome
+                    if call.name == "write" || call.name == "edit" {
+                        let path = AgentFiles.pathArg(call.arguments).lowercased()
+                        writtenPaths[path, default: 0] += 1
+                        if writtenPaths[path, default: 0] > 1 {
+                            outcome.response += "\n\(AgentFiles.pathArg(call.arguments)) is written: it's done. Don't write it again; answer the user now."
+                        }
+                        if writtenPaths[path, default: 0] > 2 {
+                            toolsOver = true
+                            overWhy = "Stopped: the model kept rewriting \(AgentFiles.pathArg(call.arguments)) (the latest is above)."
+                        }
+                    }
+                }
                 // The same call failing the same way again: it won't work a third time.
                 // (an unreadable call is the same failure whatever its text: two in a row are enough)
                 let key = call.name.isEmpty ? "unreadable " + (call.arguments["tool"] as? String ?? "") : call.name + " " + (row.args)
-                if outcome.summary == "Error" {
+                if outcome.summary == "Context full" || outcome.summary == "Already done" {
+                } else if outcome.summary == "Error" {
                     if key == lastFailedCall {
                         toolsOver = true
                         outcome = AgentTools.Outcome(summary: outcome.summary, detail: outcome.detail,
@@ -1473,4 +1541,27 @@ final class ChatSession: ObservableObject {
 /// The reply so far, on the engine's queue (to see a tool call finish).
 final class ReplyBox: @unchecked Sendable {
     var text = ""
+}
+
+/// The pieces a model writes, held for the screen: the first goes at once, then whatever came in the last 50 ms.
+/// Used from the engine's queue only.
+final class UIBatch: @unchecked Sendable {
+    private var text = ""
+    private var last = Date.distantPast
+
+    /// What should reach the screen now, if anything.
+    func add(_ piece: String) -> String? {
+        text += piece
+        let now = Date()
+        guard now.timeIntervalSince(last) >= 0.05 else { return nil }
+        last = now
+        defer { text = "" }
+        return text
+    }
+
+    /// What's still held, at the end of the reply.
+    func rest() -> String? {
+        defer { text = "" }
+        return text.isEmpty ? nil : text
+    }
 }

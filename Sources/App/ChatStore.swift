@@ -109,9 +109,10 @@ final class ChatStore: ObservableObject {
             case "tool":
                 // the step, what it was asked, and why it failed: an export shows what went wrong
                 out += "> \(m.text)\(m.summary.map { " → " + $0 } ?? "")\n"
-                if let a = m.args, !a.isEmpty, a != "{}" { out += "> `\(m.tool ?? "tool") \(a.prefix(300))`\n" }
+                if let a = m.args, !a.isEmpty, a != "{}" { out += "> `\(m.tool ?? "tool") \(a.prefix(m.summary == "Error" ? 8000 : 300))`\n" }
                 if m.summary == "Error", let d = m.detail, !d.isEmpty { out += "> \(d.prefix(300))\n" }
                 out += "\n"
+            case "note": out += "_\(m.text)_\n\n"
             default: break
             }
         }

@@ -28,12 +28,15 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
 
     /// "stubborn laundry": the same failing notes call again and again, whatever the tool says.
     private var stubborn: String?
+    private var cutNow = false
 
     func generate(prompt: String, maxTokens: Int, temperature: Float, onToken: @escaping (String) -> Bool) -> TurnStats {
         if !prompt.contains("<tool_response>") {
-            let q = prompt.lowercased()
+            // the user's latest words only (a chat started over in short has the earlier ones above them)
+            let q = (prompt.components(separatedBy: "The user now says:\n").last ?? prompt).lowercased()
             stubborn = q.contains("stubborn laundry") ? #"{"name": "notes", "arguments": {"action": "tidy", "note": "Laundry"}}"#
-                : q.contains("stubborn list") ? #"{"name": "notes", "arguments": {"action": "list"}}"# : nil
+                : q.contains("stubborn list") ? #"{"name": "notes", "arguments": {"action": "list"}}"#
+                : q.contains("stubborn invoice") ? ##"{"name": "write", "arguments": {"path": "invoice.pdf", "content": "# Invoice\n\n| Item | Price |\n|---|---|\n| Test | 10 |"}}"## : nil
         }
         let promptTokens = max(1, prompt.count / 4)
         guard used + promptTokens + maxTokens + 1 <= contextLimit else {
@@ -49,7 +52,7 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
         } else if prompt.contains("so it was read in") {
             toolReply = "**Read all of it.** (simulator stand-in: on an iPhone the model answers from the notes of every part here.)"
         }
-        if prompt.contains("<tool_response>"), let call = stubborn {
+        if let call = stubborn {
             toolReply = "<tool_call>\n" + call + "\n</tool_call>"
         } else if prompt.contains("Continue your answer exactly where it stopped") {
             toolReply = " …and here the answer goes on after the pause."
@@ -94,6 +97,20 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
         } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("broken pdf") {
             // a small model's PDF call: the tag twice, raw line breaks and quotes in the JSON (the app must mend it)
             toolReply = "Sure, making it now.\n<tool_call>\n<tool_call>\n{\"name\": \"write\", \"arguments\": {\"path\": \"laundry.pdf\", \"content\": \"# Laundry\n\nSort \"whites\" first, then wash at 40.\n\n- whites\n- colours\n- \\*delicates\\* by hand\"}}\n</tool_call>"
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("long link") {
+            toolReply = "Companies House has it: https://find-and-update.company-information.service.gov.uk/company/16675986-laintek-ltd/officers?page=1\n\n**Website:** <https://www.laintek.co.uk/products/industrial-cleaning-equipment/overview>\n\n**https://opengovuk.com/company/16675986/laintek-ltd-bury-st-edmunds-suffolk**\n\nRegistry:https://www.companieshouse.gov.uk/search/companies?q=laintek+ltd+bury+st+edmunds.\n\nIn code: `https://laintek.en.alibaba.com/company_profile.html?spm=a2700.shop_index.88.1`\n\n| Source | Link |\n|---|---|\n| Gov |https://find-and-update.company-information.service.gov.uk/company/16675986 |"
+        } else if prompt.contains("Continue it exactly where it stopped") {
+            toolReply = " a clean table, with the total at the bottom."
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("cut by context") {
+            // the context fills mid-sentence (the chat goes on after making room)
+            toolReply = "I've created a test invoice. The PDF is formatted in"
+            cutNow = true
+        } else if prompt.contains("(The request before this one was stopped") {
+            toolReply = "Told the last request was stopped: leaving it."
+        } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("messy invoice") {
+            // the worst of a small model's call: quotes, a "Key": "value" in the text, a brace, an extra }, a closing
+            // remark after it
+            toolReply = ##"<tool_call>{"name": "write", "arguments": {"path": "invoice_test.pdf", "content": "# INVOICE\n\n**Client:** Test Company | 123 Test Street\n\n| Item | Qty | Price |\n|---|---|---|\n| Widget "Pro" | 2 | $49.99 |\n| Set {A} | 1 | $10.00 |\n\n**Terms:** "Net 30", "Net 60" accepted\n"Note": pay by card\n\n**Total:** $109.98"}}}</tool_call>"##
         } else if let last = prompt.components(separatedBy: "---").last, last.lowercased().contains("repeat yourself") {
             // a small model's loop: the same part again and again (the chat must stop it)
             toolReply = "# Parsing XML\n\n" + (1...30).map { "## \($0). Using `xml` with `lxml` (for complex XML with XPath)\n\n```python\nimport xml.etree.ElementTree as ET\n\net = ET.parse('data.xml')\nroot = et.getroot()\nprint(root.find('.//element').text)\n```\n\n" }.joined()
@@ -115,7 +132,10 @@ final class SimulatorStandInEngine: TensorFoldEngine, @unchecked Sendable {
         }
         let generated = reply.count / 4
         used += promptTokens + generated
-        return TurnStats(rc: 0, promptTokens: promptTokens, generatedTokens: generated, contextTokens: used)
+        var stats = TurnStats(rc: 0, promptTokens: promptTokens, generatedTokens: generated, contextTokens: used)
+        stats.cutByContext = cutNow
+        cutNow = false
+        return stats
     }
 
     /// The phone's tools, for trying them: a phrase in the question, the call the model would make.
