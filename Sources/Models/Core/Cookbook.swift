@@ -38,8 +38,22 @@ public enum Cookbook {
         public var updated: String
         /// "built-in" or "hugging face" (what Update list found)
         public var source: String
+        /// The same model from other makers (merged into this one by the catalog), best first.
+        public var others: [String] = []
+
+        /// What's saved (others is worked out again each time).
+        enum CodingKeys: String, CodingKey { case repo, params, active, context, use, downloads, updated, source }
 
         public var id: String { repo }
+        /// Every repo it can be downloaded from: this one, then the others.
+        public var repos: [String] { [repo] + others }
+        /// The model itself, whoever packed it: "qwen3.5-4b" for unsloth/Qwen3.5-4B-GGUF, ggml-org/Qwen3.5-4B-GGUF
+        /// and bartowski/Qwen_Qwen3.5-4B-GGUF (bartowski puts the original maker in front, with an underscore).
+        public var key: String {
+            var n = name.lowercased()
+            if let r = n.range(of: #"^[a-z-]+_"#, options: .regularExpression), r.upperBound < n.endIndex { n.removeSubrange(r) }
+            return n.replacingOccurrences(of: "_", with: "-")
+        }
         public var owner: String { String(repo.split(separator: "/").first ?? "") }
         /// "Qwen3-4B-Instruct-2507" from "unsloth/Qwen3-4B-Instruct-2507-GGUF"
         public var name: String {
@@ -178,7 +192,7 @@ public enum Cookbook {
         var rows: [Row] = []
         for m in models where m.params > 0 {
             if let use, m.use != use { continue }
-            if !words.allSatisfy({ w in (m.repo + " " + m.use.rawValue).lowercased().contains(w) || numberMatches(w, m) }) { continue }
+            if !words.allSatisfy({ w in (m.repos.joined(separator: " ") + " " + m.use.rawValue).lowercased().contains(w) || numberMatches(w, m) }) { continue }
             let wanted = max(minContext, min(context, m.context))
             var c = wanted
             var need = neededGB(params: m.params, active: m.active, quant: quant, context: c)
@@ -301,9 +315,41 @@ public enum Cookbook {
     ]
 
     /// The built-in list with what Update list found (the built-in entry wins for a repo in both).
+    /// The same model from more makers is one entry: the built-in one, else the preferred maker's (see `makerRank`),
+    /// else the most downloaded; the rest are its `others`, and its downloads are all of theirs.
     public static func catalog(found: [Model]) -> [Model] {
         let known = Set(builtIn.map { $0.repo.lowercased() })
-        return builtIn + found.filter { !known.contains($0.repo.lowercased()) && !skipped($0.repo) && $0.params > 0 }
+        let all = builtIn + found.filter { !known.contains($0.repo.lowercased()) && !skipped($0.repo) && $0.params > 0 }
+        var order: [String] = []
+        var groups: [String: [Model]] = [:]
+        for m in all {
+            if groups[m.key] == nil { order.append(m.key) }
+            groups[m.key, default: []].append(m)
+        }
+        return order.map { key in
+            let group = groups[key]!.sorted { a, b in
+                let ra = (a.source == "built-in" ? 0 : 1, makerRank(a.owner), -a.downloads)
+                let rb = (b.source == "built-in" ? 0 : 1, makerRank(b.owner), -b.downloads)
+                return ra < rb
+            }
+            var first = group[0]
+            first.others = group.dropFirst().map(\.repo)
+            if group.count > 1, first.source != "built-in" { first.downloads = group.reduce(0) { $0 + $1.downloads } }
+            return first
+        }
+    }
+
+    /// Whose GGUF files to offer first: unsloth's (most of the built-in list), the model's own maker's, ggml-org's,
+    /// then anyone else's, bartowski's last (its names carry the maker in front).
+    static func makerRank(_ owner: String) -> Int {
+        switch owner.lowercased() {
+        case "unsloth": return 0
+        case "qwen", "google", "liquidai", "ibm-granite", "huggingfacetb", "microsoft", "meta-llama", "mistralai",
+             "deepseek-ai": return 1
+        case "ggml-org": return 2
+        case "bartowski": return 4
+        default: return 3
+        }
     }
 
     /// Hugging Face's pipelines that aren't chat (pictures, speech, embeddings…), as nanocode skips them.

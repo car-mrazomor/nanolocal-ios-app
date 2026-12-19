@@ -35,7 +35,10 @@ final class CookbookStore: ObservableObject {
     var catalog: [Cookbook.Model] { Cookbook.catalog(found: found) }
 
     /// The model the catalog has for a repo (its size and context), if it has one.
-    func model(_ repo: String) -> Cookbook.Model? { catalog.first { $0.repo.lowercased() == repo.lowercased() } }
+    func model(_ repo: String) -> Cookbook.Model? {
+        let r = repo.lowercased()
+        return catalog.first { $0.repos.contains { $0.lowercased() == r } }
+    }
 
     // MARK: This device
 

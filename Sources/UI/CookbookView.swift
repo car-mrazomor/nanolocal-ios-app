@@ -218,8 +218,10 @@ struct CookbookView: View {
     }
 
     private func row(_ r: Cookbook.Row) -> some View {
-        let installed = chat.ggufModels.first { $0.repo?.lowercased() == r.model.repo.lowercased() }
-        let busy = downloads.active.first { $0.repo.lowercased() == r.model.repo.lowercased() }
+        // from any of its makers
+        let repos = Set(r.model.repos.map { $0.lowercased() })
+        let installed = chat.ggufModels.first { $0.repo.map { repos.contains($0.lowercased()) } ?? false }
+        let busy = downloads.active.first { repos.contains($0.repo.lowercased()) }
         return NavigationLink {
             HFRepoView(repo: r.model.repo, chat: chat, done: done, model: r.model, context: r.context)
         } label: {
@@ -230,7 +232,7 @@ struct CookbookView: View {
                         Text(r.model.name).font(TFTheme.font(14.5, .semibold)).foregroundStyle(TFTheme.text)
                             .multilineTextAlignment(.leading)
                     }
-                    Text([r.model.owner, Self.params(r.model), r.model.use.rawValue, r.quant,
+                    Text([r.model.owner + (r.model.others.isEmpty ? "" : " +\(r.model.others.count)"), Self.params(r.model), r.model.use.rawValue, r.quant,
                           "\(r.context / 1024)K" + (r.context < min(context, r.model.context) ? " (smaller)" : "")]
                         .joined(separator: " · "))
                         .font(TFTheme.font(11.5)).foregroundStyle(TFTheme.textMuted)

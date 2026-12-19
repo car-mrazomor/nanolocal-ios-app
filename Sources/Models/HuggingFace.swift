@@ -44,7 +44,7 @@ enum GGUFLibrary {
         var found: [GGUFModel] = []
         func add(_ url: URL, repo: String?) {
             let name = url.lastPathComponent
-            guard name.lowercased().hasSuffix(".gguf"), !name.lowercased().contains("mmproj") else { return }
+            guard name.lowercased().hasSuffix(".gguf"), !GGUFLibrary.notAModel(name) else { return }
             // A model in parts is used from its first part; its size is all the parts.
             if let r = name.range(of: #"-(\d{5})-of-(\d{5})\.gguf$"#, options: [.regularExpression, .caseInsensitive]) {
                 guard name[r].hasPrefix("-00001-") else { return }
@@ -70,6 +70,13 @@ enum GGUFLibrary {
             }
         }
         return found.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    }
+
+    /// GGUF files that aren't a model to chat with: a vision projector (mmproj), or an importance matrix (the
+    /// calibration data a maker such as bartowski puts next to the quants).
+    static func notAModel(_ fileName: String) -> Bool {
+        let n = fileName.lowercased()
+        return n.contains("mmproj") || n.contains("imatrix")
     }
 
     static func model(path: String) -> GGUFModel? { installed().first { $0.path == path } }
@@ -226,7 +233,7 @@ enum HuggingFace {
         var groups: [String: [ModelManifest.File]] = [:]
         for s in obj["siblings"] as? [[String: Any]] ?? [] {
             guard let path = s["rfilename"] as? String, path.lowercased().hasSuffix(".gguf"),
-                  !path.lowercased().contains("mmproj"),
+                  !GGUFLibrary.notAModel((path as NSString).lastPathComponent),
                   let lfs = s["lfs"] as? [String: Any], let hash = lfs["sha256"] as? String,
                   let size = (lfs["size"] as? NSNumber)?.int64Value ?? (s["size"] as? NSNumber)?.int64Value else { continue }
             let dir = (path as NSString).deletingLastPathComponent

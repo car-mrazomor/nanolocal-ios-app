@@ -337,6 +337,29 @@ struct HFRepoView: View {
                             Link("Model card ↗", destination: card)
                                 .font(TFTheme.font(12.5, .semibold)).tint(TFTheme.magenta)
                         }
+                        // the same model packed by other makers (the Cookbook shows it once)
+                        let others = (model ?? CookbookStore.shared.model(repo))?.repos.filter { $0.lowercased() != repo.lowercased() } ?? []
+                        if !others.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("ALSO FROM").font(TFTheme.font(10.5, .semibold)).tracking(0.6).foregroundStyle(TFTheme.textMuted)
+                                ForEach(others, id: \.self) { other in
+                                    NavigationLink {
+                                        HFRepoView(repo: other, chat: chat, done: done, model: model, context: context)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Text(other).font(TFTheme.font(12.5)).lineLimit(1).truncationMode(.middle)
+                                            Spacer(minLength: 4)
+                                            Image(systemName: "chevron.right").font(TFTheme.font(11, .semibold))
+                                        }
+                                        .foregroundStyle(TFTheme.textSoft)
+                                        .padding(.horizontal, 10).padding(.vertical, 8)
+                                        .background(TFTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TFTheme.border, lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
                         Toggle("Use mobile data", isOn: $cellular).font(TFTheme.font(13)).tint(TFTheme.magenta).foregroundStyle(TFTheme.text)
                         if let note { Text(note).font(TFTheme.font(12.5)).foregroundStyle(TFTheme.error) }
                         if listing.quants.isEmpty {

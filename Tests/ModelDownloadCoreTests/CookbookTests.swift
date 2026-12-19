@@ -95,4 +95,35 @@ final class CookbookTests: XCTestCase {
         XCTAssertEqual(all.count, Cookbook.builtIn.count + 1)
         XCTAssertEqual(all.first { $0.repo == "unsloth/Qwen3-4B-Instruct-2507-GGUF" }?.params, 4.02)
     }
+
+    func testTheSameModelFromMoreMakersIsOne() {
+        let found = [
+            Cookbook.Model(repo: "ggml-org/Qwen3.5-4B-GGUF", params: 4.2, context: 8192, use: .general, downloads: 10, source: "hugging face"),
+            Cookbook.Model(repo: "bartowski/Qwen_Qwen3.5-4B-GGUF", params: 4.3, context: 8192, use: .general, downloads: 50, source: "hugging face"),
+            Cookbook.Model(repo: "bartowski/google_gemma-9-2b-it-GGUF", params: 2, context: 8192, use: .general, downloads: 5, source: "hugging face"),
+            Cookbook.Model(repo: "ggml-org/gemma-9-2b-it-GGUF", params: 2, context: 8192, use: .general, downloads: 7, source: "hugging face"),
+            Cookbook.Model(repo: "Qwen/Qwen3.5-4B-Instruct-GGUF", params: 4.2, context: 8192, use: .general, source: "hugging face"),
+        ]
+        let all = Cookbook.catalog(found: found)
+        // the built-in unsloth one stays, the others are its sources
+        let qwen = all.filter { $0.key == "qwen3.5-4b" }
+        XCTAssertEqual(qwen.count, 1)
+        XCTAssertEqual(qwen.first?.repo, "unsloth/Qwen3.5-4B-GGUF")
+        XCTAssertEqual(qwen.first?.others, ["ggml-org/Qwen3.5-4B-GGUF", "bartowski/Qwen_Qwen3.5-4B-GGUF"])
+        // only found ones: ggml-org before bartowski, the downloads of both
+        let gemma = all.filter { $0.key == "gemma-9-2b-it" }
+        XCTAssertEqual(gemma.map(\.repo), ["ggml-org/gemma-9-2b-it-GGUF"])
+        XCTAssertEqual(gemma.first?.others, ["bartowski/google_gemma-9-2b-it-GGUF"])
+        XCTAssertEqual(gemma.first?.downloads, 12)
+        // a different model stays apart
+        XCTAssertTrue(all.contains { $0.repo == "Qwen/Qwen3.5-4B-Instruct-GGUF" })
+        XCTAssertEqual(all.count, Cookbook.builtIn.count + 2)
+        // searching finds it by any maker
+        let phone = Cookbook.Device(chip: "Apple A17 Pro", ramBytes: 8_000_000_000, budgetBytes: 6_000_000_000, cores: 6)
+        XCTAssertEqual(Cookbook.rank(all, device: phone, context: 8192, search: "bartowski gemma-9").map(\.model.repo), ["ggml-org/gemma-9-2b-it-GGUF"])
+        // the saved list has no others in it, and reads back
+        let data = try! JSONEncoder().encode([qwen[0]])
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("others"))
+        XCTAssertEqual(try! JSONDecoder().decode([Cookbook.Model].self, from: data).first?.repo, "unsloth/Qwen3.5-4B-GGUF")
+    }
 }
