@@ -17,6 +17,7 @@ struct ChatScreen: View {
     @State private var menu: MenuRequest?
     @State private var downloadFamily: ModelFamily?
     @State private var showModels = false
+    @State private var showCookbook = false
     @State private var devRepo: String?
     @State private var showAcknowledgements = false
     @State private var showCheck = false
@@ -46,7 +47,7 @@ struct ChatScreen: View {
             SideDrawer(open: $sideOpen, enabled: !notes.open && notes.noteDraft == nil && window == nil && menu == nil && !modelMenu
                        && !mail.open && mail.compose == nil) {
                 LocalSidebar(chat: chat, open: $sideOpen, window: $window, menu: $menu,
-                             newChat: { chat.newChat(); input = "" })
+                             newChat: { chat.newChat(); input = "" }, cookbook: { showCookbook = true })
             } main: {
                 chatColumn
             }
@@ -75,7 +76,7 @@ struct ChatScreen: View {
             .frame(maxWidth: .infinity).padding(.top, 6).zIndex(10).allowsHitTesting(false)
             if modelMenu {
                 ModelMenu(chat: chat, close: { withAnimation(.easeOut(duration: 0.12)) { modelMenu = false } },
-                          models: { showModels = true }, search: { devRepo = "" })
+                          models: { showModels = true }, search: { devRepo = "" }, cookbook: { showCookbook = true })
                     .transition(.opacity).zIndex(4.8)
             }
             if let w = window {
@@ -152,6 +153,7 @@ struct ChatScreen: View {
         .sheet(isPresented: $showCheck, onDismiss: backToSettings) { CheckSheet(chat: chat).environment(theme) }
         .sheet(item: $downloadFamily) { family in ModelDownloadSheet(family: family, chat: chat, downloads: downloads) }
         .sheet(isPresented: $showModels, onDismiss: backToSettings) { ModelsSheet(chat: chat, downloads: downloads) }
+        .sheet(isPresented: $showCookbook) { CookbookSheet(chat: chat) }
         .sheet(isPresented: $showAcknowledgements, onDismiss: backToSettings) { AcknowledgementsView(downloads: downloads) }
         // Hugging Face: the search (from the model menu), or one repo
         .sheet(item: Binding(get: { devRepo.map { DevRepo(id: $0) } }, set: { devRepo = $0?.id })) { r in
@@ -192,10 +194,19 @@ struct ChatScreen: View {
             }
         }
         .onChange(of: downloads.changes) { _, _ in modelsChanged() }
-        .onChange(of: ggufDownloads.changes) { _, _ in chat.refreshModels() }
+        .onChange(of: ggufDownloads.changes) { _, _ in
+            chat.refreshModels()
+            CookbookStore.shared.useArrived(chat)          // Download & use: into the chat once it's in
+        }
+        // one that arrived mid-answer or mid-load: once the chat is free (ready, or a model that failed to load)
+        .onChange(of: chat.phase != .generating && chat.phase != .loading) { _, free in
+            if free { CookbookStore.shared.useArrived(chat) }
+        }
         .onAppear {
             voice.attach(chat)
             chat.load()
+            // a Download & use that finished while the app was closed
+            CookbookStore.shared.useArrived(chat)
             #if DEBUG
             // the local fake mail server of the mail test (its self-made certificate trusted, its account given)
             if let port = ProcessInfo.processInfo.environment["NANOCODE_DEV_MAILTEST"].flatMap(Int.init) {
@@ -212,6 +223,7 @@ struct ChatScreen: View {
             case "theme": window = .theme
             case "themeshuffle": window = .themeShuffle
             case "models": showModels = true
+            case "cookbook": showCookbook = true
             case "chats": window = .chats
             case "side": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { setSide(true) }
             case "attach":

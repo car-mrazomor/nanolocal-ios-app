@@ -14,6 +14,13 @@ and servers) and shares its look: the same themes, icons, Markdown and chat desi
 - Any GGUF model from Hugging Face through [llama.cpp](https://github.com/ggml-org/llama.cpp): search as you type
   (trending models before you type), pick a file with how it fits your iPhone's memory, download. Downloads resume,
   keep going in the background and are checked against their sha256.
+- Cookbook (as nanocode's; in the sidebar, the model menu and Models): the iPhone's chip, memory and what iOS lets
+  the app use, and good small models ranked for it: the memory each needs at your context (halved down to 4K when
+  that's what it takes), how it fits (perfect, good, marginal, too tight), the expected speed from the chip's memory
+  bandwidth, and a score. Filter by use (general, coding, reasoning), quant, context and "fits"; search; sort by
+  score, speed, memory or newest. **Update list** adds the trending GGUF models of Hugging Face's model makers (once a
+  day when it opens). A repo or a link downloads directly. Each file shows what it needs here, the recommended one is
+  marked, and **Download & use** switches the chat to it (with the context it was sized for) once it's in.
 
 **Chat**
 - Saved chats in a sidebar, grouped by day: open, rename, export as Markdown, delete, search.

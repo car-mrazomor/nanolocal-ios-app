@@ -12,6 +12,7 @@ struct LocalSidebar: View {
     @Binding var window: LocalWindow?
     @Binding var menu: MenuRequest?
     let newChat: () -> Void
+    let cookbook: () -> Void
     @AppStorage("nanolocal.side.chats") private var chatsOpen = true
     @AppStorage("nanolocal.chats.days") private var closedDays = "{}"
     @State private var showAll = false
@@ -38,6 +39,8 @@ struct LocalSidebar: View {
                         .overlay(alignment: .topTrailing) { if notes.notes.fired { FiredDot().padding(.top, 8).padding(.trailing, 10) } }
                     nav("Email", "mail") { MailHost.shared.openPane(); close() }
                     nav("Files", "folder") { window = .files; close() }
+                    // nanocode's Cookbook: the models that fit this iPhone, to download
+                    nav("Cookbook", "download") { cookbook(); close() }
                     section("Chats", "chat", open: $chatsOpen)
                     if chatsOpen { sessions }
                 }

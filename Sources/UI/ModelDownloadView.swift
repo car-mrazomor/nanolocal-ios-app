@@ -379,6 +379,26 @@ struct ModelsSheet: View {
                             .font(TFTheme.font(12))
                             .foregroundStyle(TFTheme.textMuted)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        NavigationLink {
+                            CookbookView(chat: chat, done: { dismiss() })
+                        } label: {
+                            HStack {
+                                Image(systemName: "book")
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Cookbook").font(TFTheme.font(15, .semibold))
+                                    Text("The models that fit this iPhone, ranked, to download")
+                                        .font(TFTheme.font(12)).foregroundStyle(TFTheme.textMuted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(TFTheme.font(12, .semibold)).foregroundStyle(TFTheme.textDim)
+                            }
+                            .foregroundStyle(TFTheme.text)
+                            .padding(14)
+                            .background(TFTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(TFTheme.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 8)
                         GGUFSection(chat: chat, done: { dismiss() })
                     }
                     .padding(16)

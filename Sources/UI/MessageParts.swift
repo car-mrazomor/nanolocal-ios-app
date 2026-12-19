@@ -464,6 +464,7 @@ struct ModelMenu: View {
     let close: () -> Void
     let models: () -> Void
     let search: () -> Void
+    let cookbook: () -> Void
     @State private var shown = false
 
     var body: some View {
@@ -493,6 +494,7 @@ struct ModelMenu: View {
                 .frame(maxHeight: 330)
                 .fixedSize(horizontal: false, vertical: true)
                 Rectangle().fill(p.border.color).frame(height: 1).padding(.vertical, 4)
+                action("sliders", "Cookbook: models that fit", cookbook)
                 action("search", "Find a model on Hugging Face", search)
                 action("download", "Models & downloads", models)
                     .padding(.bottom, 4)
