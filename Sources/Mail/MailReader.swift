@@ -31,7 +31,7 @@ struct MailReader: View {
                     Spacer(minLength: 4)
                     if let row {
                         Button { Task { await mail.tag([row.uid], add: row.starred ? [] : ["starred"], remove: row.starred ? ["starred"] : []) } } label: {
-                            Icon(row.starred ? "star-fill" : "star", size: 16, color: row.starred ? p.red.color : p.fg.alpha(0.3).color)
+                            Icon(def: LocalIcons.named(row.starred ? "star-fill" : "star"), size: 16, color: row.starred ? p.red.color : p.fg.alpha(0.3).color)
                         }
                         .buttonStyle(.plain)
                     }

@@ -1378,6 +1378,18 @@ enum LocalIcons {
     static let mic = IconDef(viewBox: box, shapes: [.rect(9, 2, 6, 12, 3, .stroke), .path("M19 10v2a7 7 0 0 1-14 0v-2", .stroke), .line(12, 19, 12, 22)])
     static let wave = IconDef(viewBox: box, shapes: [.path("M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3", .stroke)])
     static let speakerOff = IconDef(viewBox: box, shapes: [.poly([11, 5, 6, 9, 2, 9, 2, 15, 6, 15, 11, 19], closed: true, .stroke), .line(22, 9, 16, 15), .line(16, 9, 22, 15)])
+
+    /// By name, for the ones asked for by name (a name the page lacks would be drawn as the wrench): a filled star
+    /// for a starred email, scissors for Shorten.
+    static let extra: [String: IconDef] = [
+        "star-fill": IconDef(viewBox: box, shapes: [
+            .path("m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z", .both)]),
+        "scissors": IconDef(viewBox: box, shapes: [
+            .circle(6, 6, 3, .stroke), .circle(6, 18, 3, .stroke),
+            .path("M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12", .stroke)]),
+    ]
+
+    static func named(_ name: String) -> IconDef { extra[name] ?? Icons.named(name) }
 }
 
 private struct DevRepo: Identifiable { let id: String }

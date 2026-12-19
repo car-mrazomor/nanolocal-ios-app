@@ -40,7 +40,7 @@ struct LocalSidebar: View {
                     nav("Email", "mail") { MailHost.shared.openPane(); close() }
                     nav("Files", "folder") { window = .files; close() }
                     // nanocode's Cookbook: the models that fit this iPhone, to download
-                    nav("Cookbook", "download") { cookbook(); close() }
+                    nav("Cookbook", "book") { cookbook(); close() }
                     section("Chats", "chat", open: $chatsOpen)
                     if chatsOpen { sessions }
                 }

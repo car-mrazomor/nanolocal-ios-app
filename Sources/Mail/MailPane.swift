@@ -261,7 +261,7 @@ struct MailRowView: View {
                         if row.hasAttachment { Icon("paperclip", size: 12, color: p.fg.alpha(0.55).color) }
                         if row.answered { Icon("reply", size: 13, color: p.red.alpha(0.9).color) }
                         Button { Task { await mail.tag([row.uid], add: row.starred ? [] : ["starred"], remove: row.starred ? ["starred"] : []) } } label: {
-                            Icon(row.starred ? "star-fill" : "star", size: 14, color: row.starred ? p.red.color : p.fg.alpha(0.25).color)
+                            Icon(def: LocalIcons.named(row.starred ? "star-fill" : "star"), size: 14, color: row.starred ? p.red.color : p.fg.alpha(0.25).color)
                                 .frame(width: 20, height: 18).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

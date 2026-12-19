@@ -163,7 +163,7 @@ struct ReplyFooter: View {
                 if a == .copy { Icon(copied ? "check" : "copy", size: 13, color: (copied ? p.colorSuccess : p.colorMutedAlt).color).opacity(copied ? 1 : 0.7) }
                 else if a == .regen { Icon(def: IconData.resend, size: 13, color: p.colorMutedAlt.color).offset(y: 1) }
                 else if a == .delete { Icon("trash", size: 14, color: p.colorMutedAlt.color).offset(y: 1) }
-                else if let i = a.icon { Icon(i, size: 14, color: p.colorMutedAlt.color).offset(y: 1) }
+                else if let i = a.icon { Icon(def: LocalIcons.named(i), size: 14, color: p.colorMutedAlt.color).offset(y: 1) }
             }
             .padding(.horizontal, 6).padding(.vertical, 2).contentShape(Rectangle())
         }
@@ -494,7 +494,7 @@ struct ModelMenu: View {
                 .frame(maxHeight: 330)
                 .fixedSize(horizontal: false, vertical: true)
                 Rectangle().fill(p.border.color).frame(height: 1).padding(.vertical, 4)
-                action("sliders", "Cookbook: models that fit", cookbook)
+                action("book", "Cookbook: models that fit", cookbook)
                 action("search", "Find a model on Hugging Face", search)
                 action("download", "Models & downloads", models)
                     .padding(.bottom, 4)
