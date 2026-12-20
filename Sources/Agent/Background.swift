@@ -15,6 +15,7 @@ struct AskIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        EventLog.add("Siri/Shortcuts: ask (\(question.count) chars)")
         AgentInbox.shared.post(.ask(question))
         return .result()
     }
@@ -41,9 +42,13 @@ struct RememberIntent: AppIntent {
 
 struct NanolocalShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        AppShortcut(intent: AskIntent(), phrases: ["Ask \(.applicationName)", "Ask \(.applicationName) something", "Question for \(.applicationName)"],
+        AppShortcut(intent: AskIntent(), phrases: ["Ask \(.applicationName)", "Ask \(.applicationName) something",
+                                                  "Ask \(.applicationName) a question", "Question for \(.applicationName)",
+                                                  "\(.applicationName) question", "Chat with \(.applicationName)",
+                                                  "New chat in \(.applicationName)", "Talk to \(.applicationName)"],
                     shortTitle: "Ask", systemImageName: "bubble.left.and.text.bubble.right")
-        AppShortcut(intent: RememberIntent(), phrases: ["Remember with \(.applicationName)", "Tell \(.applicationName) to remember"],
+        AppShortcut(intent: RememberIntent(), phrases: ["Remember with \(.applicationName)", "Tell \(.applicationName) to remember",
+                                                       "Remember this in \(.applicationName)", "\(.applicationName) remember"],
                     shortTitle: "Remember", systemImageName: "brain")
     }
 }

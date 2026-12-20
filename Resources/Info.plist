@@ -6,6 +6,28 @@
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>nanolocal</string>
+	<!-- Siri hears "nano local": the names it may hear for the app (Ask nanolocal, Remember with nanolocal); iOS takes 3 at most -->
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>nano local</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>nano local</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>Nano Local</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>nano local</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>nanolocal app</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>nano local app</string>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

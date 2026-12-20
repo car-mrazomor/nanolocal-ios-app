@@ -283,7 +283,7 @@ struct ChatScreen: View {
         }
         // Siri, Shortcuts, a scheduled task, an "answer ready" notification
         .onChange(of: inbox.pending) { _, _ in takeInbox() }
-        .onChange(of: chat.phase) { _, phase in if phase == .ready { takeInbox() } }
+        .onChange(of: chat.phase) { _, phase in if phase == .ready || phase.isFailure { takeInbox() } }
         #if DEBUG
         .onChange(of: chat.phase) { _, phase in
             // NANOCODE_DEV_SEND="question": ask it once the model is ready (screenshots)
@@ -333,6 +333,14 @@ struct ChatScreen: View {
             if let c = ChatStore.shared.chats.first(where: { $0.id == id }), c.id != chat.chatID { chat.open(c) }
             window = nil
         case .ask(let q), .task(let q, _):
+            // no model to answer (none on the phone, or it didn't load): the question waits in the composer
+            if chat.phase.isFailure {
+                inbox.pending.removeFirst()
+                if case .task(_, let id) = item { Timers.ran(id) }
+                window = nil
+                input = q
+                return
+            }
             guard chat.phase == .ready else { return }
             inbox.pending.removeFirst()
             if case .task(_, let id) = item { Timers.ran(id) }
