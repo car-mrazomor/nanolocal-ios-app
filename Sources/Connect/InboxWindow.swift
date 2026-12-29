@@ -134,3 +134,93 @@ struct ChatQuestions: View {
         }
     }
 }
+
+/// The context gauge (as the page's): how full the chat's context is. Tapped: the chat's session info.
+struct ContextGauge: View {
+    @Environment(ThemeStore.self) private var theme
+    @ObservedObject var chat: ChatSession
+    @State private var info = false
+
+    var fill: (used: Int, length: Int) {
+        if let c = chat.remote?.context, c.length > 0 { return (c.used, c.length) }
+        if chat.remote == nil { return (chat.contextUsed, chat.contextLimit) }
+        return (0, 0)
+    }
+
+    var body: some View {
+        let p = theme.palette
+        let f = fill
+        let part = f.length > 0 ? min(1, Double(f.used) / Double(f.length)) : 0
+        let tint = part > 0.85 ? p.colorError : part > 0.6 ? p.colorWarning : p.fg.alpha(0.55)
+        if f.length > 0 && f.used > 0 {
+            Button { info = true } label: {
+                HStack(spacing: 5) {
+                    ZStack {
+                        Circle().stroke(p.fg.alpha(0.12).color, lineWidth: 2)
+                        Circle().trim(from: 0, to: part).stroke(tint.color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 12, height: 12)
+                    Text("\(Int((part * 100).rounded()))%").font(.system(size: 10.5, design: .monospaced)).foregroundStyle(p.fg.alpha(0.55).color)
+                }
+                .padding(.horizontal, 4).frame(height: 22).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Context \(Int((part * 100).rounded())) percent full. Session info")
+            .popover(isPresented: $info) { SessionInfo(chat: chat).presentationCompactAdaptation(.popover) }
+        }
+    }
+}
+
+/// Session info: what the chat is, where it runs, how much of the context it fills and what it cost.
+struct SessionInfo: View {
+    @Environment(ThemeStore.self) private var theme
+    @ObservedObject var chat: ChatSession
+    @State private var server: JSON = [:]
+
+    var body: some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 6) {
+            Text("SESSION").font(theme.rem(0.75)).tracking(0.5).foregroundStyle(p.fg.alpha(0.65).color).padding(.bottom, 2)
+            ForEach(rows, id: \.0) { k, v in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(k).font(theme.font(11.5)).foregroundStyle(p.fg.alpha(0.5).color).frame(width: 78, alignment: .leading)
+                    Text(v).font(theme.font(12)).foregroundStyle(p.fg.color).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(14).frame(width: 300, alignment: .leading)
+        .background(p.panel.color)
+        .task {
+            guard let r = chat.remote, let s = r.session, let c = Connections.shared.client(r.server),
+                  let j = try? await c.get("/v1/sessions/" + ChatSession.path(s) + "/info") else { return }
+            server = j
+        }
+    }
+
+    private var rows: [(String, String)] {
+        var out: [(String, String)] = []
+        let n = NumberFormatter.localizedString
+        if let r = chat.remote {
+            out.append(("Runs on", (chat.serverName ?? "server") + (Connections.shared.server(r.server).map { " · " + $0.shortAddress } ?? "")))
+            out.append(("Model", server.str("model") ?? r.model))
+            if let id = r.session { out.append(("Session", id)) }
+            if let f = server.str("folder") { out.append(("Folder", f)) }
+            if let used = server.num("used_tokens"), let len = server.num("context_length") {
+                out.append(("Context", "\(n(NSNumber(value: used), .decimal)) of \(n(NSNumber(value: len), .decimal)) tokens" + (server.bool("auto_compact") ? " · compacts itself" : "")))
+            }
+            if let i = server.num("tokens_in") { out.append(("Tokens", ChatSession.tokens(i) + " in · " + ChatSession.tokens(server.num("tokens_out") ?? 0) + " out")) }
+            if let cost = server.num("cost"), cost > 0 { out.append(("Cost", String(format: "$%.4f", cost))) }
+            if let t = server.num("created") { out.append(("Started", Date(timeIntervalSince1970: t).formatted(date: .abbreviated, time: .shortened))) }
+        } else {
+            out.append(("Runs on", "This iPhone · nothing leaves it"))
+            out.append(("Model", chat.modelName))
+            out.append(("Context", "\(n(NSNumber(value: chat.contextUsed), .decimal)) of \(n(NSNumber(value: chat.contextLimit), .decimal)) tokens"))
+            out.append(("Messages", "\(chat.messages.filter { $0.role == .user || $0.role == .assistant }.count)"))
+            if let saved = ChatStore.shared.chats.first(where: { $0.id == chat.chatID }) {
+                out.append(("Started", saved.created.formatted(date: .abbreviated, time: .shortened)))
+            }
+        }
+        return out
+    }
+}

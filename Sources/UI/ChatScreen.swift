@@ -235,7 +235,11 @@ struct ChatScreen: View {
             case "inbox": window = .inbox
             case "server":
                 // a chat on the first server (NANOCODE_DEV_SEND then goes there, as for the phone's model)
-                if let s = Connections.shared.servers.first { chat.useServer(s.id) }
+                if let s = Connections.shared.servers.first {
+                    // NANOCODE_DEV_SESSION: one of its chats, opened
+                    if let id = ProcessInfo.processInfo.environment["NANOCODE_DEV_SESSION"] { chat.openRemote(server: s.id, session: id) }
+                    else { chat.useServer(s.id) }
+                }
             case "chats": window = .chats
             case "side": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { setSide(true) }
             case "attach":
@@ -1119,7 +1123,9 @@ struct StatusLine: View {
 
     var body: some View {
         let p = theme.palette
-        if !chat.status.isEmpty {
+        let gauge = ContextGauge(chat: chat)
+        let hasGauge = gauge.fill.length > 0 && gauge.fill.used > 0 && !chat.messages.isEmpty
+        if !chat.status.isEmpty || hasGauge {
             let c: RGB = {
                 switch chat.phase {
                 case .ready: return p.colorSuccess
@@ -1129,9 +1135,12 @@ struct StatusLine: View {
                 }
             }()
             HStack(spacing: 7) {
-                Circle().fill(c.color).frame(width: 6, height: 6).shadow(color: c.alpha(0.7).color, radius: 3)
+                if !chat.status.isEmpty {
+                    Circle().fill(c.color).frame(width: 6, height: 6).shadow(color: c.alpha(0.7).color, radius: 3)
+                }
                 Text(chat.status).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(p.fg.alpha(0.55).color).lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if hasGauge { gauge }
             }
             .padding(.horizontal, 16).padding(.vertical, 5)
         }
