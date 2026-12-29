@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 
 enum LocalWindow: Equatable {
-    case settings, theme, chats, appIcon, files, tools, memory, skills, scheduled, themeShuffle, servers, inbox, documents, canvas, home, server
+    case settings, theme, chats, appIcon, files, tools, memory, skills, scheduled, themeShuffle, servers, inbox, documents, canvas, home, server, backups
 
     var icon: String {
         switch self {
@@ -21,6 +21,7 @@ enum LocalWindow: Equatable {
         case .canvas: return "palette"
         case .home: return "grid"
         case .server: return "term"
+        case .backups: return "archive"
         }
     }
 
@@ -42,6 +43,7 @@ enum LocalWindow: Equatable {
         case .canvas: return "Canvas"
         case .home: return "Home"
         case .server: return "Server"
+        case .backups: return "Backups"
         }
     }
 }
@@ -107,7 +109,7 @@ struct LocalSettings: View {
     @AppStorage(ThemeShuffle.poolKey) private var themePool = ""
     @AppStorage(LocalPattern.everyKey) private var patternEvery = LocalPattern.defaultEvery
     @ObservedObject var voice: VoiceChat
-    enum Next { case theme, themeShuffle, appIcon, models, acknowledgements, check, lastCheck, email, emailSetup, tools, memory, skills, scheduled, servers }
+    enum Next { case theme, themeShuffle, appIcon, models, acknowledgements, check, lastCheck, email, emailSetup, tools, memory, skills, scheduled, servers, backups }
     let open: (Next) -> Void
 
     var body: some View {
@@ -216,9 +218,20 @@ struct LocalSettings: View {
                         }
                         .padding(.vertical, 4)
                     }
-                    toggle("Compact tool steps", "Tool calls as one-line rows (nanolocal's first look) instead of nanocode's thread.",
-                           Binding(get: { toolLook == "compact" }, set: { toolLook = $0 ? "compact" : "nanocode" }))
-                        .padding(.top, 6)
+                    // detail: how much of the tool steps shows
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Detail").font(theme.font(13.6)).foregroundStyle(p.fg.color)
+                            Text("How much of the model's tool steps shows in a chat.").font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color)
+                        }
+                        Spacer()
+                        Menu {
+                            ForEach(ToolLook.levels, id: \.0) { k, t in
+                                Button { toolLook = k } label: { if toolLook == k { Label(t, systemImage: "checkmark") } else { Text(t) } }
+                            }
+                        } label: { valueChip(ToolLook.levels.first { $0.0 == toolLook }?.1 ?? "Every step") }
+                    }
+                    .padding(.top, 6)
                 }
                 section("Answers") {
                     if chat.gguf != nil {
@@ -282,6 +295,11 @@ struct LocalSettings: View {
                          : "\(n) nanocode server\(n == 1 ? "" : "s"). Pick one in the model menu for a chat on it; chats on this iPhone stay here.")
                         .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color).fixedSize(horizontal: false, vertical: true)
                     Button(n == 0 ? "Add a server…" : "Servers…") { open(.servers) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                }
+                section("Backups") {
+                    Text("Your chats, notes, memory, documents, apps and settings in one zip, to keep in Files; put one back later.")
+                        .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color).fixedSize(horizontal: false, vertical: true)
+                    Button("Backups…") { open(.backups) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
                 }
                 section("Email") {
                     let cfg = Mail.config

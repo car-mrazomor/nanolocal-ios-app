@@ -100,6 +100,7 @@ struct ChatScreen: View {
                     case .canvas: CanvasWindow(side: StudioSide.of(chat))
                     case .home: HomeWindow(side: StudioSide.of(chat))
                     case .server: ServerWindow(chat: chat)
+                    case .backups: BackupsWindow()
                     case .inbox: InboxWindow(chat: chat, close: { withAnimation(.easeOut(duration: 0.2)) { window = nil } })
                     case .settings:
                         LocalSettings(chat: chat, voice: voice, open: { next in
@@ -115,9 +116,9 @@ struct ChatScreen: View {
                             case .lastCheck: showCheck = true
                             case .email: mail.fromSettings = true; mail.openPane()
                             case .emailSetup: mail.fromSettings = true; mail.openPane(); mail.showSetup = true
-                            case .tools, .memory, .skills, .scheduled, .servers:
+                            case .tools, .memory, .skills, .scheduled, .servers, .backups:
                                 let to: LocalWindow = next == .tools ? .tools : next == .memory ? .memory : next == .skills ? .skills
-                                    : next == .servers ? .servers : .scheduled
+                                    : next == .servers ? .servers : next == .backups ? .backups : .scheduled
                                 withAnimation(.easeOut(duration: 0.2)) { window = to }
                             }
                         })
@@ -256,6 +257,8 @@ struct ChatScreen: View {
             case "home": window = .home
             case "studio": StudioNav.devSample()
             case "serverpanes": window = .server
+            case "backups": window = .backups
+            case "backuptest": Backups.devTest()
             case "server":
                 // a chat on the first server (NANOCODE_DEV_SEND then goes there, as for the phone's model)
                 if let s = Connections.shared.servers.first {
@@ -581,7 +584,9 @@ struct ChatScreen: View {
             ForEach(rows) { row in
                 switch row {
                 case .tools(let steps):
-                    if compactTools {
+                    if toolLook == "answers" {
+                        EmptyView()
+                    } else if compactTools {
                         ForEach(steps) { msg in
                             ToolStepRow(icon: msg.icon, text: msg.text, summary: msg.summary, detail: msg.detail, running: msg.running)
                         }
@@ -1187,6 +1192,7 @@ struct LocalComposer: View {
     let send: () -> Void
     var toast: (String) -> Void = { _ in }
     @State private var launch = false
+    @State private var mentions: [Mentions.Item] = []
 
     var body: some View {
         let p = theme.palette
@@ -1196,6 +1202,7 @@ struct LocalComposer: View {
         let canSteer = chat.phase == .generating && chat.peek == nil && hasText && chat.attachments.isEmpty
         let listening = voice.mode == .listening
         VStack(alignment: .leading, spacing: 8) {
+            if !mentions.isEmpty { MentionList(items: mentions, pick: pickMention) }
             if !chat.queued.isEmpty || !chat.steering.isEmpty { waiting }
             if !chat.attachments.isEmpty || readingDocument { chips }
             // never disabled: a disabled field that had focus takes it (and the keyboard) back when it's enabled
@@ -1210,6 +1217,7 @@ struct LocalComposer: View {
                     }
                 }
                 .onChange(of: input) { old, new in pasteCheck(old, new) }
+                .task(id: input) { await findMentions() }
             HStack(spacing: 8) {
                 // Files, and Photos (pictures and videos; hold it to paste a picture)
                 Button(action: files) {
@@ -1281,6 +1289,25 @@ struct LocalComposer: View {
                 .strokeBorder((listening ? p.red.alpha(0.6) : focused ? p.red.mix(p.inputBorder, 0.45) : p.inputBorder).color)
         }
         .padding(.bottom, 6)
+    }
+
+    /// @ at the end of the box: what it could mean (the phone's notes, documents, files and chats, or the server's).
+    private func findMentions() async {
+        guard let q = Mentions.query(input) else { mentions = []; return }
+        if chat.remote != nil {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+            mentions = await Mentions.server(q, chat: chat)
+        } else {
+            mentions = Mentions.local(q, chat: chat)
+        }
+    }
+
+    private func pickMention(_ item: Mentions.Item) {
+        if let at = input.lastIndex(of: "@") { input = String(input[..<at]) + item.insert }
+        if chat.remote == nil, let a = Mentions.attachment(item) { chat.attachments.append(a) }
+        mentions = []
+        focused = true
     }
 
     /// Messages waiting: sent into the reply (it reads them at its next step) or after it, as the page shows

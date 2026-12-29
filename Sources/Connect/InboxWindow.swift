@@ -189,6 +189,13 @@ struct SessionInfo: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            // a new chat from where this one got to
+            Button("Hand off to a new chat") { chat.handOff() }
+                .buttonStyle(PageButtonStyle(radius: 6, height: 28, fontSize: 12))
+                .disabled(chat.phase == .generating || !chat.messages.contains { $0.role == .assistant })
+                .padding(.bottom, 12)
+        }
         .padding(14).frame(width: 300, alignment: .leading)
         .background(p.panel.color)
         .task {

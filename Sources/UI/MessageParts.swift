@@ -208,6 +208,8 @@ struct LocalEditBox: View {
 enum ToolLook {
     static let key = "nanolocal.toolLook"
     static var compact: Bool { UserDefaults.standard.string(forKey: key) == "compact" }
+    /// The detail levels: nanocode's thread, one line per step, or the answers only (what the steps made still shows).
+    static let levels = [("nanocode", "Every step"), ("compact", "One line each"), ("answers", "Answers only")]
 }
 
 /// .thread: a line in red 18% down the left, a dot per tool call; a spark runs along it while a tool works.
