@@ -571,6 +571,11 @@ struct StudioStepExtras: View {
                          running: step.running)
                 .frame(maxWidth: maxWidth).padding(.vertical, 4)
         }
+        // what the server sent (send_file, image_generate): the picture, or the file to save
+        if let r = chat.remote {
+            let sent = steps.filter { !$0.running }.flatMap { SentFile.all(in: $0.detail) }
+            ForEach(sent, id: \.id) { f in SentFileCard(server: r.server, file: f).frame(maxWidth: maxWidth).padding(.vertical, 4) }
+        }
         ForEach(Array(marks.enumerated()), id: \.offset) { _, m in
             Group {
                 switch m {
@@ -693,5 +698,66 @@ private struct SubAgentCard: View {
     var body: some View {
         OpenCard(icon: "bot", title: running ? "Sub-agent working" : "Sub-agent", action: "Watch") { open = true }
             .sheet(isPresented: $open) { SubAgentsView(server: server, session: session, task: task) }
+    }
+}
+
+/// A file the server sent to the user: "sent to the user: name (size) [file:id:mime]", kept at /v1/files/{id}.
+struct SentFile: Hashable {
+    let id: String, name: String, size: String, mime: String
+
+    static func all(in text: String) -> [SentFile] {
+        guard let re = try? NSRegularExpression(pattern: #"sent to the user: (.+?) \(([^)]*)\) \[file:([A-Za-z0-9_-]+):([^\]]+)\]"#) else { return [] }
+        let ns = text as NSString
+        return re.matches(in: text, range: NSRange(location: 0, length: ns.length)).map {
+            SentFile(id: ns.substring(with: $0.range(at: 3)), name: ns.substring(with: $0.range(at: 1)),
+                     size: ns.substring(with: $0.range(at: 2)), mime: ns.substring(with: $0.range(at: 4)))
+        }
+    }
+}
+
+private struct SentFileCard: View {
+    @Environment(ThemeStore.self) private var theme
+    let server: UUID
+    let file: SentFile
+    @State private var image: UIImage?
+    @State private var saved: URL?
+    @State private var failed: String?
+    @State private var share = false
+
+    var body: some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 6) {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 420).clipShape(RoundedRectangle(cornerRadius: 8))
+                    .contextMenu { Button("Save to Photos") { UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil) }; Button("Share…") { share = true } }
+            }
+            HStack(spacing: 8) {
+                Icon(file.mime.hasPrefix("image/") ? "image" : "download", size: 14, color: p.red.color)
+                Text(file.name).font(theme.font(12.5)).foregroundStyle(p.fg.color).lineLimit(1)
+                Text(file.size).font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color)
+                Spacer()
+                if let failed { Text(failed).font(theme.font(11)).foregroundStyle(p.red.color).lineLimit(1) }
+                else { Button("Share ↗") { Task { await fetch(); if saved != nil { share = true } } }.font(theme.font(12)).foregroundStyle(p.red.color).buttonStyle(.plain) }
+            }
+        }
+        .padding(10).box(p.panel.color, border: p.border.color, radius: 8)
+        .task { if file.mime.hasPrefix("image/") { await fetch() } }
+        .sheet(isPresented: $share) { if let saved { ShareSheet(items: [saved]) } }
+    }
+
+    /// Fetched once, with the server's key, into Caches (the system may clear it): never into the phone's chats.
+    private func fetch() async {
+        if saved != nil { return }
+        guard let (session, req) = Connections.shared.authorized(server, "/v1/files/" + file.id) else { failed = "no key on this iPhone"; return }
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { failed = "gone from the server"; return }
+            let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("sent/" + file.id, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent((file.name as NSString).lastPathComponent)
+            try data.write(to: url)
+            saved = url
+            if file.mime.hasPrefix("image/") { image = UIImage(data: data) }
+        } catch { failed = "couldn't fetch it" }
     }
 }
