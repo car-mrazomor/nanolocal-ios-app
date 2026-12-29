@@ -31,6 +31,8 @@ struct SavedChat: Codable, Identifiable, Equatable {
     var pinned: Bool?
     /// Answered while you were in another chat: a dot until it's opened.
     var unread: Bool?
+    /// Messages from other chats (the chats tool), answered when it's opened.
+    var waiting: [String]?
 }
 
 /// The saved chats, newest first. Chats stay on the phone.
@@ -133,6 +135,30 @@ final class ChatStore: ObservableObject {
             }
         }
         return out
+    }
+
+    /// A message from another chat, left to be answered when this one is opened.
+    func leave(_ message: String, in id: UUID) {
+        guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        chats[i].waiting = (chats[i].waiting ?? []) + [message]
+        chats[i].unread = true
+        write(chats[i])
+    }
+
+    /// A new chat with only a message waiting in it.
+    func leaveInNew(_ message: String, title: String) -> UUID {
+        let now = Date()
+        let c = SavedChat(id: UUID(), title: title, model: "", created: now, updated: now, messages: [], renamed: true, unread: true, waiting: [message])
+        save(c)
+        return c.id
+    }
+
+    /// What's waiting in a chat, taken (it's being answered).
+    func takeWaiting(_ id: UUID) -> [String] {
+        guard let i = chats.firstIndex(where: { $0.id == id }), let w = chats[i].waiting, !w.isEmpty else { return [] }
+        chats[i].waiting = nil
+        write(chats[i])
+        return w
     }
 
     private func write(_ chat: SavedChat) {

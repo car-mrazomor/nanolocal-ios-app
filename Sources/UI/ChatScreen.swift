@@ -263,6 +263,7 @@ struct ChatScreen: View {
             case "serverpanes": window = .server
             case "backups": window = .backups
             case "backuptest": Backups.devTest()
+            case "chatstool": ChatsTool.devTest(chat)
             case "server":
                 // a chat on the first server (NANOCODE_DEV_SEND then goes there, as for the phone's model)
                 if let s = Connections.shared.servers.first {
@@ -915,7 +916,9 @@ struct LocalUserBubble: View {
                 HStack(spacing: 6) {
                     if b.name {
                         Circle().fill(p.fg.alpha(0.4).color).frame(width: 8, height: 8)
-                        Text("You").font(theme.font(m.body * 0.9, .semibold)).foregroundStyle(p.fg.alpha(0.6).color)
+                        // a message another chat sent: from that chat, not you
+                        (ChatLetter.parse(text).map { Text(verbatim: "Chat “\($0.from)”") } ?? Text("You"))
+                            .font(theme.font(m.body * 0.9, .semibold)).foregroundStyle(p.fg.alpha(0.6).color).lineLimit(1)
                     }
                     if b.time, let time { MessageTime(date: time) }
                 }
@@ -928,7 +931,7 @@ struct LocalUserBubble: View {
                 } cancel: { editing = false }
             } else {
                 if !text.isEmpty {
-                    Text(text).font(m.bodyFont).foregroundStyle(p.fg.color).lineSpacing(m.body * 0.5).textSelection(.enabled)
+                    Text(ChatLetter.parse(text)?.body ?? text).font(m.bodyFont).foregroundStyle(p.fg.color).lineSpacing(m.body * 0.5).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 }
                 SentAttachments(images: images, files: files)
@@ -1323,8 +1326,9 @@ struct LocalComposer: View {
                 HStack(spacing: 6) {
                     Icon(item.1 ? "clock" : "send", size: 11, color: p.fg.alpha(0.5).color)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(item.0).font(theme.font(12.5)).foregroundStyle(p.fg.alpha(0.8).color).lineLimit(2)
-                        Text(item.1 ? "Sends when this reply is done" : "Goes into the reply at its next step")
+                        Text(ChatLetter.parse(item.0).map { "“\($0.from)”: " + $0.body } ?? item.0).font(theme.font(12.5)).foregroundStyle(p.fg.alpha(0.8).color).lineLimit(2)
+                        Text(ChatLetter.parse(item.0) != nil && chat.phase != .generating ? "From another chat: sends when the model is ready"
+                             : item.1 ? "Sends when this reply is done" : "Goes into the reply at its next step")
                             .font(theme.font(10.5)).foregroundStyle(p.fg.alpha(0.45).color)
                     }
                     Spacer(minLength: 4)

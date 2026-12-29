@@ -3,7 +3,7 @@ import Foundation
 /// The model's tools by group, each with a switch in Settings → Agent → Tools (all on at first). Every tool's description
 /// goes into the model's prompt, so what's switched off leaves it more room.
 enum ToolGroup: String, CaseIterable, Identifiable {
-    case notes, files, memory, map, calculate, calendar, reminders, contacts, timer, schedule, clipboard, skills, studio
+    case notes, files, memory, map, calculate, calendar, reminders, contacts, timer, schedule, clipboard, skills, studio, classify, chats
 
     var id: String { rawValue }
 
@@ -22,6 +22,8 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .clipboard: return "Clipboard"
         case .skills: return "Skills"
         case .studio: return "Documents, boards, widgets & apps"
+        case .classify: return "Sorting"
+        case .chats: return "Other chats"
         }
     }
 
@@ -40,6 +42,8 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .clipboard: return "Reads what you copied, or copies text for you."
         case .skills: return "Instructions for kinds of tasks (trip planning, a CV…): built in, saved by the model, or yours."
         case .studio: return "Writes documents and draws boards with you, shows live widgets in the chat, builds apps for your Home screen."
+        case .classify: return "Sorts many items into labels (messages, reviews, rows of a table), a batch at a time."
+        case .chats: return "Reads your other chats, and leaves a message in one for it to answer when you open it."
         }
     }
 
@@ -59,6 +63,8 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .clipboard: return ["clipboard"]
         case .skills: return ["skill", "save_skill"]
         case .studio: return ["document", "canvas", "widget", "app"]
+        case .classify: return ["classify"]
+        case .chats: return ["chats"]
         }
     }
 
@@ -79,6 +85,8 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .schedule: return "schedule (tasks to run later or regularly)"
         case .clipboard: return "clipboard"
         case .studio: return "document, canvas, widget, app (documents, whiteboards, live pages in the chat, Home screen apps)"
+        case .classify: return "classify (sorting many items into labels)"
+        case .chats: return "chats (the user's other chats: list, read, send one a message)"
         case .skills: return "skill, save_skill (instructions for trips, CVs, daily briefs, meal plans, email triage, studying, and saved ones)"
         default: return rawValue
         }
@@ -111,6 +119,8 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .clipboard: return PersonalTools.clipboardSchema
         case .skills: return Skills.schemas
         case .studio: return StudioTools.schemas
+        case .classify: return Classify.schema
+        case .chats: return ChatsTool.schema
         }
     }
 
@@ -130,6 +140,8 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .clipboard: return ""
         case .skills: return Skills.rules
         case .studio: return StudioTools.rules
+        case .classify: return Classify.rules
+        case .chats: return ChatsTool.rules
         }
     }
 }

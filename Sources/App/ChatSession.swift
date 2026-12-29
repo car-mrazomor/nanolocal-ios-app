@@ -89,7 +89,8 @@ final class ChatSession: ObservableObject {
     @Published var phase: Phase = .idle {
         didSet {
             // the reply ended: what came in too late for it, then what was queued, goes as the next message
-            if phase == .ready, oldValue == .generating, !steering.isEmpty || !queued.isEmpty {
+            // (or the model just loaded with messages waiting from another chat)
+            if phase == .ready, oldValue == .generating || oldValue == .loading, !steering.isEmpty || !queued.isEmpty {
                 queued.insert(contentsOf: steering, at: 0)
                 steering = []
                 DispatchQueue.main.async { self.sendNextQueued() }
@@ -149,6 +150,8 @@ final class ChatSession: ObservableObject {
     private var toolsSentFor = ""
     /// Times this answer started over in short because the context was full (a few are allowed, not one).
     private var refits = 0
+    /// The engine was used for something else mid-answer (classify): the next step starts over in short.
+    private var carryNext = false
     /// Times this answer went on after the context cut it off.
     private var continued = 0
     /// The last answer was stopped with its tool call undone: the next question says so to the model, so it
@@ -606,6 +609,12 @@ final class ChatSession: ObservableObject {
         attachments = []
         pendingRestore = history()
         if phase == .ready { applyPendingRestore() }
+        // messages other chats left here (the chats tool): answered now, in turn
+        let waiting = ChatStore.shared.takeWaiting(saved.id)
+        if !waiting.isEmpty {
+            queued.append(contentsOf: waiting)
+            DispatchQueue.main.async { self.sendNextQueued() }
+        }
     }
 
     /// Back from a chat opened to read, to the one with the reply.
@@ -1122,6 +1131,11 @@ final class ChatSession: ObservableObject {
             continued = 0
             if reuse == nil { refits = 0 }
         }
+        // classify used the engine: the chat is gone from it, so the answer goes on from the question in short
+        if carryNext, step > 0 {
+            carryNext = false
+            text = carryOver(before: index, then: rawText, step: step)
+        }
         // The context nearly full (a 4K model fills it in a few turns): before it overflows, the model starts over
         // with the chat in short and goes on, rather than failing with "context full". (GGUF drops its oldest turns.)
         if gguf == nil, contextUsed > 0, refits < Self.maxRefits {
@@ -1406,7 +1420,7 @@ final class ChatSession: ObservableObject {
                 outcome = AgentTools.Outcome(summary: "Already done", detail: done.detail,
                                              response: "That exact call already ran: " + done.response + "\nDon't call it again. Answer the user now.", source: nil)
             } else {
-                outcome = await AgentTools.run(call, budget: budget)
+                outcome = call.name == "classify" ? await classifyHere(call, row: rowIndex, flag: flag) : await AgentTools.run(call, budget: budget)
                 if outcome.summary == "Context full" {
                     // said once already: the tools are over
                     if lastFailedCall == "context full" { toolsOver = true }
@@ -1647,5 +1661,61 @@ final class UIBatch: @unchecked Sendable {
     func rest() -> String? {
         defer { text = "" }
         return text.isEmpty ? nil : text
+    }
+}
+
+extension ChatSession {
+    /// classify on the phone's model: each batch on a fresh context, then the chat's start is processed again and
+    /// the answer goes on from the question in short (carryOver), like after a full context.
+    fileprivate func classifyHere(_ call: AgentTools.Call, row: Int, flag: StopFlag) async -> AgentTools.Outcome {
+        let job: Classify.Job
+        do { job = try Classify.job(call.arguments) } catch {
+            let why = (error as? Classify.Failure)?.message ?? (error as? AgentFiles.Failure)?.message ?? error.localizedDescription
+            return AgentTools.Outcome(summary: "Error", detail: why, response: "Error: " + why, source: nil)
+        }
+        guard let eng = engine else {
+            return AgentTools.Outcome(summary: "Error", detail: "no model", response: "Error: the model isn't loaded", source: nil)
+        }
+        carryNext = true
+        contextUsed = 0
+        toolsSent = false
+        let starts = Array(stride(from: 0, to: job.items.count, by: Classify.batch))
+        let (picked, failed): ([[String]], Int) = await withCheckedContinuation { done in
+            queue.async {
+                #if canImport(llama)
+                let thinking = (eng as? LlamaEngine)?.thinking ?? false
+                (eng as? LlamaEngine)?.thinking = false
+                #endif
+                var picked: [[String]] = [], failed = 0
+                for (n, start) in starts.enumerated() {
+                    let count = min(Classify.batch, job.items.count - start)
+                    if flag.isStopped { picked += Array(repeating: ["?"], count: count); continue }
+                    DispatchQueue.main.async {
+                        guard row < self.messages.count else { return }
+                        self.messages[row].summary = "batch \(n + 1) of \(starts.count)"
+                    }
+                    var got: [[String]]?
+                    for _ in 0..<2 where got == nil {          // a list that came out wrong: once more
+                        try? eng.reset()
+                        var out = ""
+                        _ = eng.generate(prompt: Classify.prompt(job, from: start), maxTokens: 40 + count * (job.multi ? 24 : 12), temperature: 0) { piece in
+                            out += piece
+                            return flag.isStopped
+                        }
+                        got = Classify.parse(ReplyText.visible(out), count: count, job)
+                    }
+                    if got == nil { failed += 1 }
+                    picked += got ?? Array(repeating: ["?"], count: count)
+                }
+                #if canImport(llama)
+                (eng as? LlamaEngine)?.thinking = thinking
+                #endif
+                try? eng.reset()
+                _ = eng.prime()
+                done.resume(returning: (picked, failed))
+            }
+        }
+        let r = Classify.report(job, picked, failed: failed)
+        return AgentTools.Outcome(summary: r.summary, detail: r.response, response: r.response, source: nil)
     }
 }

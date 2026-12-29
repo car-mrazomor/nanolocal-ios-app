@@ -238,6 +238,7 @@ enum AgentTools {
             case "schedule": r = try await Timers.schedule(a)
             case "skill", "save_skill": r = try Skills.run(call.name, a)
             case "document", "canvas", "widget", "app": r = try await MainActor.run { try StudioTools.run(call.name, a) }
+            case "chats": r = try await MainActor.run { try ChatsTool.run(a) }
             case "ask_user":
                 let q = (a["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !q.isEmpty else { return failed("Give the question to ask.") }
@@ -255,6 +256,8 @@ enum AgentTools {
         } catch let e as Timers.Failure {
             return failed(e.message)
         } catch let e as AgentFiles.Failure {
+            return failed(e.message)
+        } catch let e as Classify.Failure {
             return failed(e.message)
         } catch {
             return failed(error.localizedDescription)
@@ -290,6 +293,8 @@ enum AgentTools {
         case "schedule": return ("clock", "Schedule", (call.arguments["task"] as? String) ?? (call.arguments["action"] as? String ?? ""))
         case "skill": return ("puzzle", "Skill", call.arguments["name"] as? String ?? "")
         case "ask_user": return ("help", "Ask you", call.arguments["question"] as? String ?? "")
+        case "classify": return ("list", "Sort", ((call.arguments["labels"] as? [Any]) ?? []).map { "\($0)" }.joined(separator: " / "))
+        case "chats": return ("chat", "Chats", [call.arguments["action"] as? String, call.arguments["chat"] as? String].compactMap { $0 }.joined(separator: " "))
         case "more_tools": return ("tools", "Load tools", ((call.arguments["names"] as? [String]) ?? []).joined(separator: ", "))
         case "save_skill": return ("puzzle", "Save skill", call.arguments["name"] as? String ?? "")
         case "email_list": return ("mail", "Email", (call.arguments["folder"] as? String) ?? "inbox")
