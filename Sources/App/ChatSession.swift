@@ -88,6 +88,12 @@ final class ChatSession: ObservableObject {
     @Published var messages: [ChatMessage] = []
     @Published var phase: Phase = .idle {
         didSet {
+            // the reply ended: what came in too late for it, then what was queued, goes as the next message
+            if phase == .ready, oldValue == .generating, !steering.isEmpty || !queued.isEmpty {
+                queued.insert(contentsOf: steering, at: 0)
+                steering = []
+                DispatchQueue.main.async { self.sendNextQueued() }
+            }
             // a Nobody chat ended while its answer was being written: gone once the answer has stopped
             if phase == .ready, let next = afterNobody {
                 afterNobody = nil
@@ -165,10 +171,18 @@ final class ChatSession: ObservableObject {
     private var writtenPaths: [String: Int] = [:]
     private var pushedAnswer = false
     /// What the dots say before the first word of an answer.
-    @Published private(set) var typingLabel = ChatSession.readingLabel
+    @Published var typingLabel = ChatSession.readingLabel
     nonisolated static let readingLabel = "Reading your message"
     /// The saved chat on screen (nil until its first message).
     @Published private(set) var chatID: UUID?
+    /// A chat on a nanocode server (Connect/ServerChat.swift); nil: on this iPhone, as before.
+    @Published var remote: RemoteChat?
+    /// The phone's model state while a server chat is on screen, and the server run being followed.
+    var parkedPhase: Phase?
+    var followTask: Task<Void, Never>?
+    /// Messages sent while a reply is written: into it at its next step (steering), or after it (queued).
+    @Published var steering: [String] = []
+    @Published var queued: [String] = []
     /// A saved chat opened to read while a reply is being written in this one: shown instead of it, read-only.
     @Published private(set) var peek: SavedChat?
     @Published private(set) var peekMessages: [ChatMessage] = []
@@ -247,9 +261,15 @@ final class ChatSession: ObservableObject {
     nonisolated static let ggufKey = "nc.gguf.selected"
 
     /// A model is on this iPhone and picked. Until one is downloaded, no model is named anywhere.
-    var hasModel: Bool { gguf != nil || availableModels.contains(selectedModel) }
-    var modelName: String { gguf?.displayName ?? (hasModel ? selectedModel.displayName : "No model") }
-    var modelShort: String { gguf?.displayName ?? (hasModel ? selectedModel.shortName : "") }
+    var hasModel: Bool { remote != nil || gguf != nil || availableModels.contains(selectedModel) }
+    var modelName: String {
+        if let r = remote { return r.model.isEmpty ? r.label : r.model }
+        return gguf?.displayName ?? (hasModel ? selectedModel.displayName : "No model")
+    }
+    var modelShort: String {
+        if let r = remote { return r.label + (r.model.isEmpty ? "" : " · " + r.model) }
+        return gguf?.displayName ?? (hasModel ? selectedModel.shortName : "")
+    }
     var modelSubtitle: String { gguf?.subtitle ?? selectedModel.specSubtitle }
     /// Tokens the chat can hold, and the longest reply, for the model in use.
     var contextLimit: Int { gguf != nil ? GGUFSettings.contextTokens : Self.contextTokens }
@@ -258,6 +278,7 @@ final class ChatSession: ObservableObject {
     }
 
     func switchModel(to family: ModelFamily) {
+        if remote != nil, phase != .generating { leaveServer(); newChat() }
         guard family != selectedModel || gguf != nil, phase != .generating, phase != .loading else { return }
         UserDefaults.standard.set(family.rawValue, forKey: "tf.selectedModel")
         UserDefaults.standard.removeObject(forKey: Self.ggufKey)
@@ -268,6 +289,7 @@ final class ChatSession: ObservableObject {
     }
 
     func switchModel(to model: GGUFModel) {
+        if remote != nil, phase != .generating { leaveServer(); newChat() }
         guard model != gguf, phase != .generating, phase != .loading else { return }
         UserDefaults.standard.set(model.path, forKey: Self.ggufKey)
         gguf = model
@@ -558,6 +580,8 @@ final class ChatSession: ObservableObject {
 
     /// Opens a saved chat: its messages on screen, its turns handed to the engine.
     func open(_ saved: SavedChat) {
+        // a phone chat: the server chat on screen is left (its reply goes on on the server)
+        if remote != nil { guard phase != .generating || remote?.run != nil else { return }; leaveServer() }
         // leaving a Nobody chat ends it
         if nobody { endNobody { self.open(saved) }; return }
         // While a reply is being written: the chat opens to read (the reply goes on in its own); this one, back to it.
@@ -569,6 +593,7 @@ final class ChatSession: ObservableObject {
         peekMessages = []
         resume = nil
         AgentContext.freeze()
+        ChatStore.shared.setUnread(saved.id, false)
         messages = Self.messages(of: saved)
         chatID = saved.id
         chatCreated = saved.created
@@ -608,7 +633,7 @@ final class ChatSession: ObservableObject {
     }
 
     private func persist() {
-        guard !nobody, !forgotten else { return }
+        guard !nobody, !forgotten, remote == nil else { return }
         guard let first = messages.first(where: { $0.role == .user }) else { return }
         if chatID == nil { chatID = UUID(); chatCreated = Date() }
         // a chat you renamed keeps its name
@@ -624,7 +649,9 @@ final class ChatSession: ObservableObject {
                       files: $0.files.isEmpty ? nil : $0.files, prompt: $0.prompt,
                       time: $0.time?.timeIntervalSince1970)
             },
-            renamed: was?.renamed)
+            renamed: was?.renamed, pinned: was?.pinned,
+            // answered while another chat was open to read: unread until it's opened
+            unread: phase != .generating && peek != nil && peek?.id != chatID ? true : was?.unread)
         ChatStore.shared.save(saved)
     }
 
@@ -652,12 +679,35 @@ final class ChatSession: ObservableObject {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         resume = nil
         pausedForBackground = false
+        if remote != nil {
+            if !text.isEmpty || !attachments.isEmpty { remoteSend(text) }
+            return
+        }
         if !attachments.isEmpty {
             sendDocument(question: text)
             return
         }
         guard phase == .ready, !text.isEmpty, engine != nil else { return }
         runTurn(prompt: text)
+    }
+
+    /// A message while a reply is written: into it (`after` false: the model reads it at its next step) or after it.
+    func sendWhileBusy(_ rawText: String, after: Bool) {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, phase == .generating else { return }
+        if remote != nil { remoteSend(text, after: after); return }
+        if after { queued.append(text) } else { steering.append(text) }
+    }
+
+    /// A queued (or not yet read) message back, to change it in the box or drop it.
+    func unqueue(_ text: String) {
+        if let i = queued.firstIndex(of: text) { queued.remove(at: i) } else if let i = steering.firstIndex(of: text) { steering.remove(at: i) }
+    }
+
+    func sendNextQueued() {
+        guard phase == .ready, !queued.isEmpty else { return }
+        let next = queued.removeFirst()
+        send(next)
     }
 
     // MARK: Attached document
@@ -919,6 +969,7 @@ final class ChatSession: ObservableObject {
 
     /// Resend a question (or send it edited): what came after it goes.
     func resend(_ id: UUID, text: String? = nil) {
+        if remote != nil { remoteResend(id, text: text); return }
         guard phase == .ready, let i = messages.firstIndex(where: { $0.id == id }) else { return }
         let m = messages[i]
         let edited = text.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -938,12 +989,17 @@ final class ChatSession: ObservableObject {
 
     /// Regenerate a reply: its question is asked again.
     func regenerate(_ id: UUID) {
+        if remote != nil {
+            if let i = messages.firstIndex(where: { $0.id == id }), let q = question(before: i) { remoteResend(messages[q].id, keepReply: true) }
+            return
+        }
         guard phase == .ready, let i = messages.firstIndex(where: { $0.id == id }), let q = question(before: i) else { return }
         resend(messages[q].id)
     }
 
     /// Delete a question and its answer (or, from a reply, the question it answers and the reply).
     func deleteMessage(_ id: UUID) {
+        if remote != nil { remoteDelete(id); return }
         guard phase == .ready, var i = messages.firstIndex(where: { $0.id == id }) else { return }
         if messages[i].role != .user { guard let q = question(before: i) else { return }; i = q }
         var end = i + 1
@@ -957,6 +1013,7 @@ final class ChatSession: ObservableObject {
 
     /// A reply edited by you: the model sees your version from the next message on.
     func editReply(_ id: UUID, text: String) {
+        if remote != nil { remoteEditReply(id, text: text); return }
         guard phase == .ready, let i = messages.firstIndex(where: { $0.id == id }) else { return }
         messages[i].text = text
         resume = nil
@@ -967,12 +1024,14 @@ final class ChatSession: ObservableObject {
 
     /// Rewrite shorter, Explain simpler: asked as your next message.
     func askAbout(_ prompt: String) {
+        if remote != nil { remoteSend(prompt); return }
         guard phase == .ready, engine != nil else { return }
         runTurn(prompt: prompt)
     }
 
     /// Fork: a copy of the chat up to this reply, opened, to try another direction.
     func fork(_ id: UUID) {
+        if remote != nil { remoteFork(id); return }
         guard phase == .ready, !nobody, let i = messages.firstIndex(where: { $0.id == id }) else { return }
         persist()
         let kept = Array(messages[...i])
@@ -994,6 +1053,7 @@ final class ChatSession: ObservableObject {
 
     /// Rename the chat on screen.
     func rename(_ title: String) {
+        if remote != nil { remoteRename(title); return }
         guard let id = chatID else { return }
         ChatStore.shared.rename(id, to: title)
     }
@@ -1402,9 +1462,16 @@ final class ChatSession: ObservableObject {
                 persist()
                 return
             }
+            // what you sent into the reply meanwhile: the model reads it with the tool's result
+            var said = ""
+            if !steering.isEmpty {
+                for text in steering { messages.append(ChatMessage(role: .user, text: text)) }
+                said = "\n\n(The user, while you work: " + steering.joined(separator: " / ") + ")"
+                steering = []
+            }
             messages.append(ChatMessage(role: .assistant, text: ""))
             typingLabel = "Thinking"
-            runTurn(prompt: "<tool_response>\n" + outcome.response + "\n</tool_response>", reuse: messages.count - 1,
+            runTurn(prompt: "<tool_response>\n" + outcome.response + "\n</tool_response>" + said, reuse: messages.count - 1,
                     flag: flag, step: step + 1)
         }
     }
@@ -1414,6 +1481,7 @@ final class ChatSession: ObservableObject {
     /// at its first word.
     @discardableResult
     func stop() -> Bool {
+        if remote != nil { return remoteStop() }
         guard let flag = stopFlag else { return false }
         let age = Date().timeIntervalSince(turnStartedAt)
         guard age > 1.0 else {
@@ -1474,6 +1542,9 @@ final class ChatSession: ObservableObject {
     }
 
     func newChat() {
+        steering = []
+        queued = []
+        if remote != nil { remoteNew(); return }
         // not while a reply is written: it would be saved as another chat
         guard phase != .generating else { return }
         if nobody { nobody = false }

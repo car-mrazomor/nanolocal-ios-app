@@ -8,6 +8,8 @@ struct NanocodeLocalApp: App {
     var body: some Scene {
         WindowGroup {
             RootView().environment(LocalTheme.store)
+                // nanocode://add?url=…&key=…, nanocode://join?url=…&code=…: the Servers window, filled in
+                .onOpenURL { Connections.shared.handle($0) }
         }
     }
 }

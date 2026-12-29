@@ -6,8 +6,6 @@ import Observation
 // Application Support/notes/notes.json, their pictures next to it in files/. The same cards, checklists, colors,
 // pins, archive and reminders; the reminders are the phone's own notifications. No server: no history or sharing.
 
-typealias JSON = [String: Any]
-
 /// One note (nanokit/notes.py's fields).
 struct Note: Identifiable, Equatable, Codable {
     var id: String

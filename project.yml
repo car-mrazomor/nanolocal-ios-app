@@ -43,6 +43,17 @@ targets:
         group: Design
       - path: ../nanocode/ios/Nanocode/Views/ThemeWindow.swift
         group: Design
+      # nanocode's API client (shared with ../nanocode/ios too): servers, keys in the Keychain, SSE with reconnect
+      - path: ../nanocode/ios/Nanocode/Model/Client.swift
+        group: Connect
+      - path: ../nanocode/ios/Nanocode/Model/Server.swift
+        group: Connect
+      - path: ../nanocode/ios/Nanocode/Model/ServerStore.swift
+        group: Connect
+      - path: ../nanocode/ios/Nanocode/Model/Keychain.swift
+        group: Connect
+      - path: ../nanocode/ios/Nanocode/Model/NanocodeAPI.swift
+        group: Connect
       - path: ../nanocode/ios/Nanocode/Assets.xcassets
         group: Design
       - path: ../nanocode/nanokit/web/logos

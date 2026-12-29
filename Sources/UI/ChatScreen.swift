@@ -12,6 +12,7 @@ struct ChatScreen: View {
     @StateObject var voice = VoiceChat()
     @ObservedObject var downloads = ModelDownloadCenter.shared
     @ObservedObject var ggufDownloads = GGUFDownloads.shared
+    @ObservedObject var connections = Connections.shared
     @State private var input = ""
     @State private var window: LocalWindow?
     @State private var menu: MenuRequest?
@@ -76,7 +77,8 @@ struct ChatScreen: View {
             .frame(maxWidth: .infinity).padding(.top, 6).zIndex(10).allowsHitTesting(false)
             if modelMenu {
                 ModelMenu(chat: chat, close: { withAnimation(.easeOut(duration: 0.12)) { modelMenu = false } },
-                          models: { showModels = true }, search: { devRepo = "" }, cookbook: { showCookbook = true })
+                          models: { showModels = true }, search: { devRepo = "" }, cookbook: { showCookbook = true },
+                          servers: { withAnimation(.easeOut(duration: 0.2)) { window = .servers } })
                     .transition(.opacity).zIndex(4.8)
             }
             if let w = window {
@@ -92,6 +94,8 @@ struct ChatScreen: View {
                     case .memory: MemoryWindow()
                     case .skills: SkillsWindow()
                     case .scheduled: ScheduledWindow()
+                    case .servers: ServersWindow(chat: chat, close: { withAnimation(.easeOut(duration: 0.2)) { window = nil } })
+                    case .inbox: InboxWindow(chat: chat, close: { withAnimation(.easeOut(duration: 0.2)) { window = nil } })
                     case .settings:
                         LocalSettings(chat: chat, voice: voice, open: { next in
                             withAnimation(.easeOut(duration: 0.2)) { window = nil }
@@ -106,8 +110,9 @@ struct ChatScreen: View {
                             case .lastCheck: showCheck = true
                             case .email: mail.fromSettings = true; mail.openPane()
                             case .emailSetup: mail.fromSettings = true; mail.openPane(); mail.showSetup = true
-                            case .tools, .memory, .skills, .scheduled:
-                                let to: LocalWindow = next == .tools ? .tools : next == .memory ? .memory : next == .skills ? .skills : .scheduled
+                            case .tools, .memory, .skills, .scheduled, .servers:
+                                let to: LocalWindow = next == .tools ? .tools : next == .memory ? .memory : next == .skills ? .skills
+                                    : next == .servers ? .servers : .scheduled
                                 withAnimation(.easeOut(duration: 0.2)) { window = to }
                             }
                         })
@@ -194,6 +199,8 @@ struct ChatScreen: View {
             }
         }
         .onChange(of: downloads.changes) { _, _ in modelsChanged() }
+        // a link to add or join a server: the Servers window, filled in
+        .onChange(of: connections.draft) { _, d in if d != nil { withAnimation(.easeOut(duration: 0.2)) { window = .servers } } }
         .onChange(of: ggufDownloads.changes) { _, _ in
             chat.refreshModels()
             CookbookStore.shared.useArrived(chat)          // Download & use: into the chat once it's in
@@ -224,6 +231,17 @@ struct ChatScreen: View {
             case "themeshuffle": window = .themeShuffle
             case "models": showModels = true
             case "cookbook": showCookbook = true
+            case "servers": window = .servers
+            case "inbox": window = .inbox
+            case "server":
+                // a chat on the first server; NANOCODE_DEV_SEND: a message sent there
+                if !Self.devServerOpened, let s = Connections.shared.servers.first {
+                    Self.devServerOpened = true
+                    chat.useServer(s.id)
+                    if let text = ProcessInfo.processInfo.environment["NANOCODE_DEV_SEND"] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { chat.send(text) }
+                    }
+                }
             case "chats": window = .chats
             case "side": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { setSide(true) }
             case "attach":
@@ -370,6 +388,7 @@ struct ChatScreen: View {
                 PeekBar(chat: chat, saved: peek).padding(.horizontal, 16)
                     .overlay(alignment: .topTrailing) { downButton.padding(.trailing, 16) }
             } else {
+                ChatQuestions(chat: chat).padding(.horizontal, 16)
                 StatusLine(chat: chat)
                 LocalComposer(chat: chat, voice: voice, input: $input, focused: $focused, readingDocument: readingDocument,
                               photos: { showPhotos = true }, files: { showFileImporter = true },
@@ -606,7 +625,15 @@ struct ChatScreen: View {
         }
     }
 
+    private static var devServerOpened = false
+
     func send() {
+        // while a reply is written: into it, at its next step (as the page's Enter)
+        if chat.phase == .generating, chat.peek == nil {
+            chat.sendWhileBusy(input, after: false)
+            input = ""
+            return
+        }
         guard chat.phase == .ready else { return }
         // Sending while the mic is still listening is a spoken question: the voice layer sends it, so the microphone
         // is released and the answer is read aloud like any other voice turn.
@@ -1138,9 +1165,13 @@ struct LocalComposer: View {
 
     var body: some View {
         let p = theme.palette
-        let canSend = chat.phase == .ready && (!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.attachments.isEmpty)
+        let hasText = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSend = chat.phase == .ready && (hasText || !chat.attachments.isEmpty)
+        // a message while the reply is written: into it, or (held) after it
+        let canSteer = chat.phase == .generating && chat.peek == nil && hasText && chat.attachments.isEmpty
         let listening = voice.mode == .listening
         VStack(alignment: .leading, spacing: 8) {
+            if !chat.queued.isEmpty || !chat.steering.isEmpty { waiting }
             if !chat.attachments.isEmpty || readingDocument { chips }
             // never disabled: a disabled field that had focus takes it (and the keyboard) back when it's enabled
             // again, after you'd put the keyboard away. Send still waits for the model.
@@ -1176,6 +1207,21 @@ struct LocalComposer: View {
                 Spacer(minLength: 0)
                 MicButton(voice: voice, canListen: chat.phase == .ready)
                 if chat.phase == .generating {
+                    if canSteer {
+                        Button { send() } label: {
+                            Icon("up", size: 16, color: .white, strokeWidth: 2.5).frame(width: 32, height: 32)
+                                .background(p.sendBtn.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(PressScale())
+                        .accessibilityLabel("Send into this reply")
+                        .contextMenu {
+                            Button { send() } label: { Label("Send into this reply", systemImage: "arrow.turn.down.right") }
+                            Button { chat.sendWhileBusy(input, after: true); input = "" } label: {
+                                Label("Send after this reply", systemImage: "clock")
+                            }
+                        }
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
                     Button { if chat.stop() { voice.stopSpeaking() } } label: {
                         Icon("stop", size: 12, color: p.fg.color).frame(width: 32, height: 32)
                             .box(p.sendBtn.mix(p.panel, 0.3).color, border: p.border.color, radius: 8)
@@ -1210,6 +1256,31 @@ struct LocalComposer: View {
                 .strokeBorder((listening ? p.red.alpha(0.6) : focused ? p.red.mix(p.inputBorder, 0.45) : p.inputBorder).color)
         }
         .padding(.bottom, 6)
+    }
+
+    /// Messages waiting: sent into the reply (it reads them at its next step) or after it, as the page shows
+    /// them: "Sends when this reply is done · Edit · Cancel".
+    private var waiting: some View {
+        let p = theme.palette
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array((chat.steering.map { ($0, false) } + chat.queued.map { ($0, true) }).enumerated()), id: \.offset) { _, item in
+                HStack(spacing: 6) {
+                    Icon(item.1 ? "clock" : "send", size: 11, color: p.fg.alpha(0.5).color)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.0).font(theme.font(12.5)).foregroundStyle(p.fg.alpha(0.8).color).lineLimit(2)
+                        Text(item.1 ? "Sends when this reply is done" : "Goes into the reply at its next step")
+                            .font(theme.font(10.5)).foregroundStyle(p.fg.alpha(0.45).color)
+                    }
+                    Spacer(minLength: 4)
+                    Button("Edit") { chat.unqueue(item.0); input = item.0; focused = true }
+                        .font(theme.font(11.5)).foregroundStyle(p.red.color).buttonStyle(.plain)
+                    Button("Cancel") { chat.unqueue(item.0) }
+                        .font(theme.font(11.5)).foregroundStyle(p.fg.alpha(0.55).color).buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(p.fg.alpha(0.04).color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
     }
 
     /// A long paste becomes a file chip (as the page does past 1500 characters or 25 lines).

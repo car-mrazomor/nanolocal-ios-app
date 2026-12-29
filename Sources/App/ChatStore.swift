@@ -27,6 +27,10 @@ struct SavedChat: Codable, Identifiable, Equatable {
     var messages: [Message]
     /// Named by you (Rename): the title stays.
     var renamed: Bool?
+    /// Kept at the top of the list (Pin).
+    var pinned: Bool?
+    /// Answered while you were in another chat: a dot until it's opened.
+    var unread: Bool?
 }
 
 /// The saved chats, newest first. Chats stay on the phone.
@@ -84,6 +88,18 @@ final class ChatStore: ObservableObject {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(chat) { try? data.write(to: url(chat.id), options: .atomic) }
+    }
+
+    func setPinned(_ id: UUID, _ on: Bool) {
+        guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        chats[i].pinned = on ? true : nil
+        write(chats[i])
+    }
+
+    func setUnread(_ id: UUID, _ on: Bool) {
+        guard let i = chats.firstIndex(where: { $0.id == id }), (chats[i].unread == true) != on else { return }
+        chats[i].unread = on ? true : nil
+        write(chats[i])
     }
 
     func rename(_ id: UUID, to title: String) {

@@ -465,6 +465,8 @@ struct ModelMenu: View {
     let models: () -> Void
     let search: () -> Void
     let cookbook: () -> Void
+    let servers: () -> Void
+    @ObservedObject private var connections = Connections.shared
     @State private var shown = false
 
     var body: some View {
@@ -477,10 +479,11 @@ struct ModelMenu: View {
                 ScrollView {
                     VStack(spacing: 2) {
                         ForEach(chat.ggufModels, id: \.path) { m in
-                            row(name: m.displayName, detail: m.subtitle, on: m == chat.gguf) { chat.switchModel(to: m) }
+                            row(name: m.displayName, detail: m.subtitle, on: !chat.onServer && m == chat.gguf) { chat.switchModel(to: m) }
                         }
                         ForEach(ModelFamily.offered.filter { chat.availableModels.contains($0) }, id: \.self) { f in
-                            row(name: f.displayName, detail: f.specSubtitle + " · TensorFold", on: chat.gguf == nil && f == chat.selectedModel) {
+                            row(name: f.displayName, detail: f.specSubtitle + " · TensorFold",
+                                on: !chat.onServer && chat.gguf == nil && f == chat.selectedModel) {
                                 chat.switchModel(to: f)
                             }
                         }
@@ -493,10 +496,24 @@ struct ModelMenu: View {
                 }
                 .frame(maxHeight: 330)
                 .fixedSize(horizontal: false, vertical: true)
+                // nanocode servers: a chat on one uses its model, tools and chats
+                if !connections.servers.isEmpty {
+                    Text("NANOCODE SERVERS").font(theme.font(10, .semibold)).tracking(0.6).foregroundStyle(p.fg.alpha(0.45).color)
+                        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 4)
+                    VStack(spacing: 2) {
+                        ForEach(connections.servers) { s in
+                            let down = connections.down.contains(s.id)
+                            row(name: s.name, detail: s.shortAddress + " · " + connections.role(s.id).role + (down ? " · can't reach it" : ""),
+                                on: chat.remote?.server == s.id, icon: "plug") { chat.useServer(s.id) }
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
                 Rectangle().fill(p.border.color).frame(height: 1).padding(.vertical, 4)
                 action("book", "Cookbook: models that fit", cookbook)
                 action("search", "Find a model on Hugging Face", search)
                 action("download", "Models & downloads", models)
+                action("plug", connections.servers.isEmpty ? "Use a nanocode server…" : "Servers…", servers)
                     .padding(.bottom, 4)
             }
             .frame(width: min(UIScreen.main.bounds.width - 32, 340))
@@ -509,11 +526,11 @@ struct ModelMenu: View {
         .onAppear { withAnimation(.easeOut(duration: 0.16)) { shown = true } }
     }
 
-    private func row(name: String, detail: String, on: Bool, _ pick: @escaping () -> Void) -> some View {
+    private func row(name: String, detail: String, on: Bool, icon: String? = nil, _ pick: @escaping () -> Void) -> some View {
         let p = theme.palette
         return Button { if !on { pick() }; close() } label: {
             HStack(spacing: 10) {
-                Icon(def: Icons.provider(for: name) ?? Icons.provider(for: "qwen") ?? Icons.named("cpu"), size: 16,
+                Icon(def: icon.map { Icons.named($0) } ?? Icons.provider(for: name) ?? Icons.provider(for: "qwen") ?? Icons.named("cpu"), size: 16,
                      color: (on ? p.red : p.fg.alpha(0.6)).color)
                     .frame(width: 30, height: 30)
                     .background((on ? p.red.alpha(0.12) : p.fg.alpha(0.05)).color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))

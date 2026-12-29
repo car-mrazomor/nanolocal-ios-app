@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 
 enum LocalWindow: Equatable {
-    case settings, theme, chats, appIcon, files, tools, memory, skills, scheduled, themeShuffle
+    case settings, theme, chats, appIcon, files, tools, memory, skills, scheduled, themeShuffle, servers, inbox
 
     var icon: String {
         switch self {
@@ -15,6 +15,8 @@ enum LocalWindow: Equatable {
         case .skills: return "puzzle"
         case .scheduled: return "clock"
         case .settings: return "gear"
+        case .servers: return "plug"
+        case .inbox: return "inbox"
         }
     }
 
@@ -30,6 +32,8 @@ enum LocalWindow: Equatable {
         case .skills: return "Skills"
         case .scheduled: return "Scheduled"
         case .settings: return "Settings"
+        case .servers: return "Servers"
+        case .inbox: return "Inbox"
         }
     }
 }
@@ -95,7 +99,7 @@ struct LocalSettings: View {
     @AppStorage(ThemeShuffle.poolKey) private var themePool = ""
     @AppStorage(LocalPattern.everyKey) private var patternEvery = LocalPattern.defaultEvery
     @ObservedObject var voice: VoiceChat
-    enum Next { case theme, themeShuffle, appIcon, models, acknowledgements, check, lastCheck, email, emailSetup, tools, memory, skills, scheduled }
+    enum Next { case theme, themeShuffle, appIcon, models, acknowledgements, check, lastCheck, email, emailSetup, tools, memory, skills, scheduled, servers }
     let open: (Next) -> Void
 
     var body: some View {
@@ -263,6 +267,13 @@ struct LocalSettings: View {
                         Button("Scheduled…") { open(.scheduled) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
                     }
                     .padding(.top, 6)
+                }
+                section("Servers") {
+                    let n = Connections.shared.servers.count
+                    Text(n == 0 ? "Use nanocode on your Mac or a server too: its model, tools and chats, with an API key, a password or an invite link. Chats on this iPhone stay here."
+                         : "\(n) nanocode server\(n == 1 ? "" : "s"). Pick one in the model menu for a chat on it; chats on this iPhone stay here.")
+                        .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color).fixedSize(horizontal: false, vertical: true)
+                    Button(n == 0 ? "Add a server…" : "Servers…") { open(.servers) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
                 }
                 section("Email") {
                     let cfg = Mail.config

@@ -8,6 +8,9 @@ struct LocalSidebar: View {
     @Environment(NotesHost.self) private var notes
     @ObservedObject var chat: ChatSession
     @ObservedObject var store = ChatStore.shared
+    @ObservedObject var connections = Connections.shared
+    @ObservedObject var lists = ServerLists.shared
+    @ObservedObject var inbox = Inbox.shared
     @Binding var open: Bool
     @Binding var window: LocalWindow?
     @Binding var menu: MenuRequest?
@@ -39,10 +42,19 @@ struct LocalSidebar: View {
                         .overlay(alignment: .topTrailing) { if notes.notes.fired { FiredDot().padding(.top, 8).padding(.trailing, 10) } }
                     nav("Email", "mail") { MailHost.shared.openPane(); close() }
                     nav("Files", "folder") { window = .files; close() }
+                    // the model's questions waiting for you, here and on servers (as the page's Inbox)
+                    nav("Inbox", "inbox") { window = .inbox; close() }
+                        .overlay(alignment: .trailing) {
+                            if !inbox.all.isEmpty {
+                                Text("\(inbox.all.count) waiting").font(theme.font(9.5)).foregroundStyle(theme.palette.red.color)
+                                    .padding(.trailing, 10)
+                            }
+                        }
                     // nanocode's Cookbook: the models that fit this iPhone, to download
                     nav("Cookbook", "book") { cookbook(); close() }
                     section("Chats", "chat", open: $chatsOpen)
                     if chatsOpen { sessions }
+                    ForEach(connections.servers) { s in serverChats(s) }
                 }
                 .padding(.horizontal, 8).padding(.top, 10).padding(.bottom, 8)
             }
@@ -52,6 +64,8 @@ struct LocalSidebar: View {
         .background { Rectangle().fill(p.sidebarBg.color).ignoresSafeArea() }
         .overlay(alignment: .trailing) { Rectangle().fill(p.fg.alpha(0.11).color).frame(width: 1).ignoresSafeArea() }
         .sheet(item: Binding(get: { share.map(ShareItem.init) }, set: { share = $0?.url })) { ShareSheet(items: [$0.url]) }
+        // the servers' chats and the questions waiting, looked at again each time the sidebar opens
+        .task(id: open) { if open { await lists.loadAll(); await inbox.load() } }
         .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $newTitle)
             Button("Cancel", role: .cancel) { renaming = nil }
@@ -104,10 +118,10 @@ struct LocalSidebar: View {
     // #sessions: by day (a day's header hides it), the newest 10 until Show all
     private var sessions: some View {
         let p = theme.palette
-        let all = store.chats
+        let all = store.chats.filter { $0.pinned == true } + store.chats.filter { $0.pinned != true }
         let list = showAll ? all : Array(all.prefix(10))
-        let groups = Dictionary(grouping: list, by: { dayLabel($0.updated) })
-        let order = list.map { dayLabel($0.updated) }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let groups = Dictionary(grouping: list, by: { $0.pinned == true ? "Pinned" : dayLabel($0.updated) })
+        let order = list.map { $0.pinned == true ? "Pinned" : dayLabel($0.updated) }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let shut = closed
         return VStack(alignment: .leading, spacing: 0) {
             if all.isEmpty {
@@ -148,6 +162,7 @@ struct LocalSidebar: View {
             }
             Text(title).font(theme.font(9.75)).foregroundStyle(p.fg.color).lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if c.unread == true && !active { Circle().fill(p.red.color).frame(width: 6, height: 6) }
             GeometryReader { g in
                 Icon("down", size: 13, color: p.fg.color).frame(width: 24, height: 18)
                     .contentShape(Rectangle())
@@ -164,6 +179,80 @@ struct LocalSidebar: View {
         .onTapGesture { chat.open(c); close() }
     }
 
+    // A server's chats (`/v1/sessions`), under its name: pinned first, a dot on ones with an answer you haven't seen.
+    @ViewBuilder private func serverChats(_ s: Server) -> some View {
+        let p = theme.palette
+        let list = lists.chats[s.id] ?? []
+        let shut = closed["server:" + s.id.uuidString] == true
+        Button { withAnimation(.easeOut(duration: 0.15)) { flipDay("server:" + s.id.uuidString) } } label: {
+            HStack(spacing: 6) {
+                Icon("plug", size: 13, color: p.red.color, strokeWidth: 2)
+                Text(s.name).font(theme.font(10)).foregroundStyle(p.fg.color).lineLimit(1)
+                if connections.down.contains(s.id) {
+                    Text("offline").font(theme.font(9)).foregroundStyle(p.fg.alpha(0.45).color)
+                }
+                Spacer(minLength: 0)
+                Button { chat.useServer(s.id); close() } label: { Icon("plus", size: 12, color: p.fg.alpha(0.6).color).frame(width: 24, height: 20) }
+                    .buttonStyle(.plain).accessibilityLabel("New chat on \(s.name)")
+                if shut { Icon("chev", size: 13, color: p.red.color, strokeWidth: 2).opacity(0.45) }
+            }
+            .padding(.horizontal, 8).frame(height: 29).contentShape(Rectangle())
+        }
+        .buttonStyle(HoverTint(radius: 4))
+        .padding(.top, 6)
+        if !shut {
+            if list.isEmpty {
+                Text(lists.problems[s.id] ?? "no chats yet").font(theme.rem(0.6875)).foregroundStyle(p.fg.alpha(0.45).color)
+                    .lineLimit(2).padding(.horizontal, 8).padding(.vertical, 4)
+            }
+            ForEach(list.prefix(showAll ? 200 : 10)) { c in serverRow(s, c) }
+        }
+    }
+
+    private func serverRow(_ s: Server, _ c: ServerLists.Chat) -> some View {
+        let p = theme.palette
+        let active = chat.remote?.server == s.id && chat.remote?.session == c.id
+        let running = c.running || (active && chat.phase == .generating)
+        let unread = !active && lists.unread(s.id, c)
+        let title = (c.title.isEmpty ? "untitled" : c.title) + (running ? " · answering…" : "")
+        return HStack(spacing: 6) {
+            if c.pinned { Icon("pin", size: 11, color: p.fg.alpha(0.5).color).frame(width: 12, height: 12) }
+            else { Circle().strokeBorder(running ? p.red.color : p.fg.alpha(0.22).color, lineWidth: 1.5).frame(width: 10, height: 10) }
+            Text(title).font(theme.font(9.75)).foregroundStyle(p.fg.color).lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if unread { Circle().fill(p.red.color).frame(width: 6, height: 6) }
+            GeometryReader { g in
+                Icon("down", size: 13, color: p.fg.color).frame(width: 24, height: 18)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        let f = g.frame(in: .global)
+                        menu = MenuRequest(items: serverMenu(s, c), point: CGPoint(x: f.minX, y: f.maxY))
+                    }
+            }
+            .frame(width: 24, height: 18).opacity(active ? 1 : 0.5)
+        }
+        .padding(.vertical, 3).padding(.horizontal, 8).frame(minHeight: 24)
+        .background(p.red.alpha(active ? 0.10 : 0).color, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { chat.openRemote(server: s.id, session: c.id); close() }
+    }
+
+    private func serverMenu(_ s: Server, _ c: ServerLists.Chat) -> [PopItem] {
+        var items = [
+            PopItem(label: "Open") { chat.openRemote(server: s.id, session: c.id); close() },
+            PopItem(label: c.pinned ? "Unpin" : "Pin") { Task { await lists.pin(s.id, c.id, !c.pinned) } },
+        ]
+        if connections.role(s.id).isOwner {
+            items.append(PopItem(label: "Delete", desc: "can't be undone", danger: true) {
+                Task {
+                    try? await lists.delete(s.id, c.id)
+                    if chat.remote?.session == c.id { chat.newChat() }
+                }
+            })
+        }
+        return items
+    }
+
     private func shortModel(_ m: String) -> String {
         m.replacingOccurrences(of: "-Instruct", with: "").replacingOccurrences(of: "-GGUF", with: "")
     }
@@ -173,6 +262,7 @@ struct LocalSidebar: View {
         [
             PopItem(label: "Open") { chat.open(c); close() },
             PopItem(label: "Rename") { newTitle = c.title; renaming = c },
+            PopItem(label: c.pinned == true ? "Unpin" : "Pin") { store.setPinned(c.id, c.pinned != true) },
             PopItem(label: "Export Markdown") {
                 // a name Files and other apps take: no / \ : or line breaks, never empty
                 let name = c.title.replacingOccurrences(of: #"[/\\:*?"<>|\n\r\t]+"#, with: "-", options: .regularExpression)
