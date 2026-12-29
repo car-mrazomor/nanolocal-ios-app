@@ -77,7 +77,7 @@ struct LocalWindowHost<Content: View>: View {
                             .padding(.leading, -6)
                         }
                         Icon(window.icon, size: 14, color: p.red.color)
-                        Text(window.title).font(theme.font(14, .semibold)).foregroundStyle(p.red.color)
+                        Text(LocalizedStringKey(window.title)).font(theme.font(14, .semibold)).foregroundStyle(p.red.color)
                     }
                     Spacer()
                     Button(action: close) { Icon("x", size: 14, color: p.fg.alpha(0.58).color).frame(width: 28, height: 28) }
@@ -298,6 +298,12 @@ struct LocalSettings: View {
                         .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color).fixedSize(horizontal: false, vertical: true)
                     Button(n == 0 ? "Add a server…" : "Servers…") { open(.servers) }.buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
                 }
+                section("Language") {
+                    Text("nanolocal follows your iPhone's language, or the one you pick for it in iOS Settings (Deutsch, Español, Français, Hrvatski, Italiano, Português, Srpski, as nanocode's).")
+                        .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color).fixedSize(horizontal: false, vertical: true)
+                    Button("Choose in iOS Settings…") { if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } }
+                        .buttonStyle(PageButtonStyle(radius: 6, height: 30, fontSize: 13))
+                }
                 section("Backups") {
                     Text("Your chats, notes, memory, documents, apps and settings in one zip, to keep in Files; put one back later.")
                         .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.5).color).fixedSize(horizontal: false, vertical: true)
@@ -361,7 +367,7 @@ struct LocalSettings: View {
     // .section h3: .75rem, uppercase, fg 65%
     private func section<C: View>(_ title: String, @ViewBuilder _ c: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title.uppercased()).font(theme.rem(0.75)).tracking(0.5).foregroundStyle(theme.palette.fg.alpha(0.65).color)
+            Text(String(localized: String.LocalizationValue(title)).uppercased()).font(theme.rem(0.75)).tracking(0.5).foregroundStyle(theme.palette.fg.alpha(0.65).color)
             c()
         }
         .padding(.top, 14).padding(.bottom, 12)

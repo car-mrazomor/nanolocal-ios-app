@@ -88,7 +88,7 @@ struct LocalSidebar: View {
         return Button(action: action) {
             HStack(spacing: 6) {
                 Icon(icon, size: 15, color: p.red.color, strokeWidth: 2)
-                Text(label).font(theme.rem(0.6094)).foregroundStyle(p.fg.color).lineLimit(1)
+                Text(LocalizedStringKey(label)).font(theme.rem(0.6094)).foregroundStyle(p.fg.color).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(8).contentShape(Rectangle())
@@ -102,7 +102,7 @@ struct LocalSidebar: View {
         return Button { withAnimation(.easeOut(duration: 0.2)) { open.wrappedValue.toggle() } } label: {
             HStack(spacing: 6) {
                 Icon(icon, size: 13, color: p.red.color, strokeWidth: 2)
-                Text(label).font(theme.font(10)).foregroundStyle(p.fg.color)
+                Text(LocalizedStringKey(label)).font(theme.font(10)).foregroundStyle(p.fg.color)
                 Spacer(minLength: 0)
                 if !open.wrappedValue { Icon("chev", size: 13, color: p.red.color, strokeWidth: 2).opacity(0.45) }
             }

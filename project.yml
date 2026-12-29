@@ -23,6 +23,9 @@ targets:
         buildPhase: resources
       - path: Resources/server-themes.json
         buildPhase: resources
+      # languages: nanocode's web app translations, as Localizable.strings (scripts/lang.py)
+      - path: Resources/Localized
+        buildPhase: resources
       # nanolocal's own look: the cicada app icons (one per theme, and two plain ones) and logos (each theme's accent)
       - path: Resources/Icons.xcassets
       - path: Resources/cicada
