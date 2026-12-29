@@ -227,6 +227,8 @@ struct SessionInfo: View {
             if let saved = ChatStore.shared.chats.first(where: { $0.id == chat.chatID }) {
                 out.append(("Started", saved.created.formatted(date: .abbreviated, time: .shortened)))
             }
+            let scratch = AgentFiles.scratchFiles(AgentContext.scratchID)
+            out.append(("Scratch", scratch.isEmpty ? "empty (the model's own scratch/ for this chat)" : scratch.prefix(8).joined(separator: ", ") + (scratch.count > 8 ? " …" : "")))
         }
         return out
     }

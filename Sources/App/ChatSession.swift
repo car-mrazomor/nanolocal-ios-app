@@ -174,7 +174,13 @@ final class ChatSession: ObservableObject {
     @Published var typingLabel = ChatSession.readingLabel
     nonisolated static let readingLabel = "Reading your message"
     /// The saved chat on screen (nil until its first message).
-    @Published private(set) var chatID: UUID?
+    @Published private(set) var chatID: UUID? {
+        didSet {
+            // (a new chat's scratch has moved to its id before it's set): what's left unsaved goes
+            if chatID != oldValue { AgentFiles.dropUnsavedScratch() }
+            AgentContext.scratchID = chatID?.uuidString.lowercased() ?? "unsaved"
+        }
+    }
     /// A chat on a nanocode server (Connect/ServerChat.swift); nil: on this iPhone, as before.
     @Published var remote: RemoteChat?
     /// The phone's model state while a server chat is on screen, and the server run being followed.
@@ -635,7 +641,12 @@ final class ChatSession: ObservableObject {
     private func persist() {
         guard !nobody, !forgotten, remote == nil else { return }
         guard let first = messages.first(where: { $0.role == .user }) else { return }
-        if chatID == nil { chatID = UUID(); chatCreated = Date() }
+        if chatID == nil {
+            let id = UUID()
+            AgentFiles.adoptScratch(id)
+            chatID = id
+            chatCreated = Date()
+        }
         // a chat you renamed keeps its name
         let was = ChatStore.shared.chats.first { $0.id == chatID }
         let saved = SavedChat(

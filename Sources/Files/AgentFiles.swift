@@ -26,7 +26,7 @@ enum AgentFiles {
                         [("path", "string", ""), ("old", "string", ""), ("new", "string", ""), ("all", "boolean", "")], required: ["path", "old"]),
     ].joined(separator: "\n")
 
-    static let rules = "- Asked for a file (document, PDF, table, code), make it with write: it reaches the user in the chat. For a PDF, write a path ending in .pdf with the content in Markdown: the app makes the PDF itself, no code or other program is needed (you can't run code, and don't have to). Don't paste it into your answer too. To email it, put its path in email_send's attachments.\n"
+    static let rules = "- Your own scratch work (drafts, notes to yourself, things to try) goes under scratch/: each chat has its own.\n- Asked for a file (document, PDF, table, code), make it with write: it reaches the user in the chat. For a PDF, write a path ending in .pdf with the content in Markdown: the app makes the PDF itself, no code or other program is needed (you can't run code, and don't have to). Don't paste it into your answer too. To email it, put its path in email_send's attachments.\n"
 
     // MARK: Paths
 
@@ -37,12 +37,34 @@ enum AgentFiles {
         if p.hasPrefix(rootPath) { p = String(p.dropFirst(rootPath.count)) }
         while p.hasPrefix("/") || p.hasPrefix("./") || p.hasPrefix("~/") { p = String(p.dropFirst(p.hasPrefix("/") ? 1 : 2)) }
         if p.isEmpty || p == "." { return root }
-        let parts = p.split(separator: "/").map(String.init)
+        var parts = p.split(separator: "/").map(String.init)
+        // scratch/: the chat's own scratch folder (nanocode's .nanocode/scratch/<chat id>/)
+        if parts.first == "scratch" { parts.insert(AgentContext.scratchID, at: 1) }
         guard !parts.contains(".."), !parts.contains(where: { $0.hasPrefix(".") && $0 != "." }) else {
             throw Failure(message: "\(raw): only files in your own folder (no .. or hidden names)")
         }
         return parts.filter { $0 != "." }.reduce(root) { $0.appendingPathComponent($1) }
     }
+
+    /// The chat's scratch folder, and what's in it (for Session Info).
+    static func scratch(_ id: String) -> URL { root.appendingPathComponent("scratch", isDirectory: true).appendingPathComponent(id, isDirectory: true) }
+
+    static func scratchFiles(_ id: String) -> [String] {
+        let base = scratch(id)
+        let all = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey])?.compactMap { $0 as? URL } ?? []
+        return all.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+            .map { String($0.standardizedFileURL.path.dropFirst(base.standardizedFileURL.path.count + 1)) }.sorted()
+    }
+
+    /// A new chat's scratch (made before it was saved) becomes its own once it has an id; a chat left unsaved
+    /// leaves nothing behind.
+    static func adoptScratch(_ id: UUID) {
+        let from = scratch("unsaved"), to = scratch(id.uuidString.lowercased())
+        guard FileManager.default.fileExists(atPath: from.path), !FileManager.default.fileExists(atPath: to.path) else { return }
+        try? FileManager.default.moveItem(at: from, to: to)
+    }
+
+    static func dropUnsavedScratch() { try? FileManager.default.removeItem(at: scratch("unsaved")) }
 
     static func relative(_ url: URL) -> String {
         let r = root.standardizedFileURL.path, u = url.standardizedFileURL.path

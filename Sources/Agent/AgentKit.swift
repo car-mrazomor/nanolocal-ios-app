@@ -140,6 +140,8 @@ enum ToolGroup: String, CaseIterable, Identifiable {
 enum AgentContext {
     /// A Nobody chat: no memory and no skills.
     static var nobody = false
+    /// The chat's scratch folder's name (its id; "unsaved" until it's saved).
+    static var scratchID = "unsaved"
     /// The chat's prompt is the compact one (a small context): some tools are loaded with more_tools first.
     static var compactNow = false
 
