@@ -565,6 +565,12 @@ struct StudioStepExtras: View {
     var body: some View {
         let side = StudioSide.of(chat)
         let marks = steps.filter { !$0.running }.flatMap { Studio.marks(in: $0.detail, tool: $0.tool) }
+        // a server chat's sub-agent: its own window, live while it works
+        if let r = chat.remote, let s = r.session, let step = steps.last(where: { $0.tool == "agent" || $0.tool == "run_agent" }) {
+            SubAgentCard(server: r.server, session: s, task: (step.args.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["task"] as? String,
+                         running: step.running)
+                .frame(maxWidth: maxWidth).padding(.vertical, 4)
+        }
         ForEach(Array(marks.enumerated()), id: \.offset) { _, m in
             Group {
                 switch m {
@@ -675,5 +681,17 @@ extension StudioNav {
             shared.target = want == "board" ? .board(.phone, s.boards.first?.id ?? "")
                 : want == "doc" ? .doc(.phone, s.docs.first?.id ?? "") : .app(.phone, a.id)
         }
+    }
+}
+
+private struct SubAgentCard: View {
+    let server: UUID, session: String
+    let task: String?
+    let running: Bool
+    @State private var open = false
+
+    var body: some View {
+        OpenCard(icon: "bot", title: running ? "Sub-agent working" : "Sub-agent", action: "Watch") { open = true }
+            .sheet(isPresented: $open) { SubAgentsView(server: server, session: session, task: task) }
     }
 }

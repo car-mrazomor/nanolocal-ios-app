@@ -525,3 +525,90 @@ private struct PeoplePane: View {
         }
     }
 }
+
+// MARK: Sub-agents
+
+/// A server chat's sub-agents (the `agent` tool): each one's task, steps and report, live while it works.
+struct SubAgentsView: View {
+    @Environment(ThemeStore.self) private var theme
+    @Environment(\.dismiss) private var dismiss
+    let server: UUID
+    let session: String
+    var task: String? = nil
+    @ObservedObject private var events = ServerEvents.shared
+    @State private var list: [JSON] = []
+    @State private var chosen: String?
+    @State private var agent: JSON = [:]
+
+    var body: some View {
+        let p = theme.palette
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Icon("bot", size: 15, color: p.red.color)
+                Text("Sub-agent" + ((agent.str("label")).map { ": " + $0 } ?? "")).font(theme.font(15, .semibold)).foregroundStyle(p.fg.color).lineLimit(1)
+                Spacer()
+                Button { dismiss() } label: { Icon("x", size: 15, color: p.fg.color).frame(width: 32, height: 32) }.buttonStyle(.plain)
+            }
+            if list.count > 1 {
+                Picker("Sub-agent", selection: Binding(get: { chosen ?? "" }, set: { chosen = $0 })) {
+                    ForEach(list.indices, id: \.self) { i in Text(list[i].str("label") ?? "").tag(list[i].str("id") ?? "") }
+                }
+                .pickerStyle(.menu).tint(p.fg.color)
+            }
+            if !agent.isEmpty {
+                let secs = Int((agent.num("ended") ?? Date().timeIntervalSince1970) - (agent.num("started") ?? 0))
+                Text((agent.str("status") == "running" ? "working" : agent.str("status") ?? "") + " · \(Int(agent.num("steps") ?? 0)) steps · " + (secs < 60 ? "\(secs)s" : "\(secs / 60)m \(secs % 60)s"))
+                    .font(theme.font(11)).foregroundStyle(p.fg.alpha(0.55).color)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array((agent.arr("messages") ?? []).enumerated()), id: \.offset) { _, m in message(m, p) }
+                    if list.isEmpty { Text(task == nil ? "No sub-agents in this chat yet." : "It's starting…").font(theme.font(12)).foregroundStyle(p.fg.alpha(0.5).color) }
+                }
+            }
+        }
+        .padding(16)
+        .background(theme.bg.ignoresSafeArea())
+        .task { await load() }
+        .onChange(of: chosen) { _, _ in Task { await load() } }
+        .onChange(of: events.tick) { _, _ in
+            if (events.last?.event.str("event") ?? "").hasPrefix("agent.") { Task { await load() } }
+        }
+    }
+
+    @ViewBuilder private func message(_ m: JSON, _ p: Palette) -> some View {
+        switch m.str("role") {
+        case "user":
+            VStack(alignment: .leading, spacing: 2) {
+                Text("TASK").font(theme.font(10, .semibold)).foregroundStyle(p.fg.alpha(0.5).color)
+                Text(m.str("content") ?? "").font(theme.font(12.5)).foregroundStyle(p.fg.color)
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading).box(p.panel.color, border: p.border.color, radius: 8)
+        case "assistant":
+            VStack(alignment: .leading, spacing: 4) {
+                if let t = m.str("content"), !t.isEmpty { MarkdownView(text: t) }
+                ForEach(Array((m.arr("tool_calls") ?? []).enumerated()), id: \.offset) { _, c in
+                    let f = c["function"] as? JSON ?? [:]
+                    let args = (f.str("arguments")?.data(using: .utf8)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? JSON } ?? [:]
+                    let what = args.str("path") ?? args.str("pattern") ?? args.str("query") ?? args.str("url") ?? args.str("command") ?? ""
+                    HStack(spacing: 6) {
+                        Text((f.str("name") ?? "?").uppercased()).font(theme.font(11, .semibold)).foregroundStyle(p.red.color)
+                        Text(what).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.fg.alpha(0.6).color).lineLimit(1)
+                    }
+                }
+            }
+        default: EmptyView()
+        }
+    }
+
+    private func load() async {
+        guard let c = Connections.shared.client(server) else { return }
+        let base = "/v1/sessions/" + ChatSession.path(session) + "/agents"
+        list = (try? await c.get(base).arr("data")) ?? []
+        if chosen == nil {
+            let match = list.filter { task == nil || $0.str("task") == task }
+            chosen = (match.last ?? list.last)?.str("id")
+        }
+        if let id = chosen, let a = try? await c.get(base + "/" + id) { agent = a }
+    }
+}
