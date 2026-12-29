@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 
 enum LocalWindow: Equatable {
-    case settings, theme, chats, appIcon, files, tools, memory, skills, scheduled, themeShuffle, servers, inbox, documents, canvas, home, server, backups
+    case settings, theme, chats, appIcon, files, tools, memory, skills, scheduled, themeShuffle, servers, inbox, documents, canvas, home, server, backups, command
 
     var icon: String {
         switch self {
@@ -22,6 +22,7 @@ enum LocalWindow: Equatable {
         case .home: return "grid"
         case .server: return "term"
         case .backups: return "archive"
+        case .command: return "search"
         }
     }
 
@@ -44,6 +45,7 @@ enum LocalWindow: Equatable {
         case .home: return "Home"
         case .server: return "Server"
         case .backups: return "Backups"
+        case .command: return "Search and do"
         }
     }
 }

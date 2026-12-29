@@ -101,6 +101,9 @@ struct ChatScreen: View {
                     case .home: HomeWindow(side: StudioSide.of(chat))
                     case .server: ServerWindow(chat: chat)
                     case .backups: BackupsWindow()
+                    case .command: CommandMenu(chat: chat, open: { w in withAnimation(.easeOut(duration: 0.2)) { window = w } },
+                                               notes: { window = nil; notes.openPane() },
+                                               close: { if window == .command { withAnimation(.easeOut(duration: 0.2)) { window = nil } } })
                     case .inbox: InboxWindow(chat: chat, close: { withAnimation(.easeOut(duration: 0.2)) { window = nil } })
                     case .settings:
                         LocalSettings(chat: chat, voice: voice, open: { next in
@@ -206,6 +209,7 @@ struct ChatScreen: View {
         }
         .onChange(of: downloads.changes) { _, _ in modelsChanged() }
         // a link to add or join a server: the Servers window, filled in
+        .modifier(KeyShortcuts(window: $window, chat: chat))
         // a card in the chat opens its document, board or app; a page's nanocode.ask fills the box
         .onChange(of: studioNav.target) { _, t in
             guard let t else { return }

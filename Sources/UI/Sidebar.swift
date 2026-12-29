@@ -70,7 +70,7 @@ struct LocalSidebar: View {
         .overlay(alignment: .trailing) { Rectangle().fill(p.fg.alpha(0.11).color).frame(width: 1).ignoresSafeArea() }
         .sheet(item: Binding(get: { share.map(ShareItem.init) }, set: { share = $0?.url })) { ShareSheet(items: [$0.url]) }
         // the servers' chats and the questions waiting, looked at again each time the sidebar opens
-        .task(id: open) { if open { await lists.loadAll(); await inbox.load() } }
+        .task(id: open || docked) { if open || docked { await lists.loadAll(); await inbox.load() } }
         .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $newTitle)
             Button("Cancel", role: .cancel) { renaming = nil }
@@ -78,7 +78,9 @@ struct LocalSidebar: View {
         }
     }
 
-    private func close() { withAnimation(SideDrawer<EmptyView, EmptyView>.spring()) { open = false } }
+    @Environment(\.sidebarDocked) private var docked
+    /// The drawer closes after a choice; beside the chat (docked) it stays.
+    private func close() { if !docked { withAnimation(SideDrawer<EmptyView, EmptyView>.spring()) { open = false } } }
 
     // .nav.top: padding 8, gap 6; the icon 15px in red (stroke 2), the label .6094rem
     private func nav(_ label: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
@@ -352,6 +354,9 @@ struct SideDrawer<Side: View, Main: View>: View {
     /// The finger's distance since the swipe was taken (UIKit's pan: see DrawerPan), and whether one is going on.
     @State private var drag: CGFloat = 0
     @State private var dragging = false
+    /// With room for both (an iPad, a wide phone on its side): the sidebar stands beside the chat, shown or not.
+    @AppStorage("nanolocal.sidebarDocked") private var dockShown = true
+    static var dockWidth: CGFloat { 900 }
 
     /// The spring: quick and with no bounce, like the system's sidebars.
     static func spring(velocity: CGFloat = 0) -> Animation {
@@ -367,6 +372,9 @@ struct SideDrawer<Side: View, Main: View>: View {
             let fullW = root.size.width + insets.leading + insets.trailing
             let fullH = root.size.height + insets.top + insets.bottom
 
+            if fullW >= Self.dockWidth {
+                docked(insets)
+            } else {
             ZStack(alignment: .topLeading) {
                 side()
                     .frame(width: sideW)
@@ -410,6 +418,34 @@ struct SideDrawer<Side: View, Main: View>: View {
                           },
                           ended: { dx, speed, cancelled in finish(dx, speed: speed, cancelled: cancelled, sideW: sideW) })
             }
+            }
+        }
+    }
+
+    /// The sidebar as a column beside the chat; the menu button (which opens the drawer) shows or hides it.
+    private func docked(_ insets: EdgeInsets) -> some View {
+        HStack(spacing: 0) {
+            if dockShown {
+                side()
+                    .frame(width: 300)
+                    .padding(.top, insets.top).padding(.bottom, insets.bottom).padding(.leading, insets.leading)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .environment(\.sidebarDocked, true)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+                Rectangle().fill(theme.palette.border.color).frame(width: 1)
+            }
+            ZStack(alignment: .topLeading) {
+                BackgroundEffect()
+                main()
+                    .padding(.top, insets.top).padding(.bottom, insets.bottom)
+                    .padding(.leading, dockShown ? 0 : insets.leading).padding(.trailing, insets.trailing)
+            }
+        }
+        .ignoresSafeArea()
+        .onChange(of: open) { _, now in
+            guard now else { return }
+            withAnimation(Self.spring()) { dockShown.toggle() }
+            open = false
         }
     }
 
@@ -515,5 +551,14 @@ struct DrawerPan: UIViewRepresentable {
             other.view is UIScrollView
         }
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { false }
+    }
+}
+
+private struct SidebarDockedKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// The sidebar stands beside the chat (an iPad, a wide phone on its side) rather than over it.
+    var sidebarDocked: Bool {
+        get { self[SidebarDockedKey.self] }
+        set { self[SidebarDockedKey.self] = newValue }
     }
 }
