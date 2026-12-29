@@ -45,6 +45,8 @@ struct LocalSidebar: View {
                     nav("Documents", "note") { window = .documents; close() }
                     nav("Canvas", "palette") { window = .canvas; close() }
                     nav("Home", "grid") { window = .home; close() }
+                    // a server's changes, files, terminal, ports, plugins and people
+                    if !connections.servers.isEmpty { nav("Server", "term") { window = .server; close() } }
                     // the model's questions waiting for you, here and on servers (as the page's Inbox)
                     nav("Inbox", "inbox") { window = .inbox; close() }
                         .overlay(alignment: .trailing) {

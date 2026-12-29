@@ -56,6 +56,17 @@ final class Connections: ObservableObject {
         return c
     }
 
+    /// A request with the server's key, for a stream the shared client doesn't follow (a terminal's bytes).
+    func authorized(_ id: UUID, _ path: String) -> (URLSession, URLRequest)? {
+        guard let s = server(id), let key = store.key(for: s), let c = client(id) else { return nil }
+        var req = URLRequest(url: c.url(path), timeoutInterval: 3600)
+        req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 3600
+        return (s.trustSelfSigned ? URLSession(configuration: config, delegate: TrustAll(), delegateQueue: nil) : URLSession(configuration: config), req)
+    }
+
     private func mark(_ id: UUID, up: Bool) {
         if up { down.remove(id) } else { down.insert(id) }
     }

@@ -99,6 +99,7 @@ struct ChatScreen: View {
                     case .documents: DocumentsWindow(side: StudioSide.of(chat))
                     case .canvas: CanvasWindow(side: StudioSide.of(chat))
                     case .home: HomeWindow(side: StudioSide.of(chat))
+                    case .server: ServerWindow(chat: chat)
                     case .inbox: InboxWindow(chat: chat, close: { withAnimation(.easeOut(duration: 0.2)) { window = nil } })
                     case .settings:
                         LocalSettings(chat: chat, voice: voice, open: { next in
@@ -254,6 +255,7 @@ struct ChatScreen: View {
             case "canvas": window = .canvas
             case "home": window = .home
             case "studio": StudioNav.devSample()
+            case "serverpanes": window = .server
             case "server":
                 // a chat on the first server (NANOCODE_DEV_SEND then goes there, as for the phone's model)
                 if let s = Connections.shared.servers.first {
