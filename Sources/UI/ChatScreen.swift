@@ -234,14 +234,8 @@ struct ChatScreen: View {
             case "servers": window = .servers
             case "inbox": window = .inbox
             case "server":
-                // a chat on the first server; NANOCODE_DEV_SEND: a message sent there
-                if !Self.devServerOpened, let s = Connections.shared.servers.first {
-                    Self.devServerOpened = true
-                    chat.useServer(s.id)
-                    if let text = ProcessInfo.processInfo.environment["NANOCODE_DEV_SEND"] {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { chat.send(text) }
-                    }
-                }
+                // a chat on the first server (NANOCODE_DEV_SEND then goes there, as for the phone's model)
+                if let s = Connections.shared.servers.first { chat.useServer(s.id) }
             case "chats": window = .chats
             case "side": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { setSide(true) }
             case "attach":
@@ -624,8 +618,6 @@ struct ChatScreen: View {
             readingDocument = false
         }
     }
-
-    private static var devServerOpened = false
 
     func send() {
         // while a reply is written: into it, at its next step (as the page's Enter)

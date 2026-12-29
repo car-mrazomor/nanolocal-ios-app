@@ -1482,6 +1482,8 @@ final class ChatSession: ObservableObject {
     @discardableResult
     func stop() -> Bool {
         if remote != nil { return remoteStop() }
+        // a question the model waits on goes with the reply
+        LocalQuestions.shared.dropAll()
         guard let flag = stopFlag else { return false }
         let age = Date().timeIntervalSince(turnStartedAt)
         guard age > 1.0 else {

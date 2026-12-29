@@ -56,7 +56,7 @@ enum AgentTools {
 
         You are provided with function signatures within <tools></tools> XML tags:
         <tools>
-        \(web ? webSchemas : "")\(groups.map(\.schemas).joined(separator: "\n"))\(later.isEmpty ? "" : "\n" + ToolGroup.moreToolsSchema)\(Mail.config != nil ? "\n" + MailTools.schemas : "")
+        \(web ? webSchemas : "")\(groups.map(\.schemas).joined(separator: "\n"))\n\(askUserSchema)\(later.isEmpty ? "" : "\n" + ToolGroup.moreToolsSchema)\(Mail.config != nil ? "\n" + MailTools.schemas : "")
         </tools>
 
         For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
@@ -66,11 +66,17 @@ enum AgentTools {
 
         When to use them:
         \(web ? webRules : "")\(groups.map(\.rules).joined())\(Mail.config != nil ? MailTools.rules : "- Email isn't connected: when the user asks about their email, tell them to connect it in Settings → Email first.\n")\(later.isEmpty ? "" : "- More tools, loaded with more_tools first: " + later.map(\.brief).joined(separator: "; ") + ".\n")- Times you pass are local (\(zone)); today is \(Date().formatted(.dateTime.weekday(.wide).day().month(.wide).year())).
+        - ask_user: only when you can't go on without the user's choice or a fact only they know (which of two plans, a missing detail). Give 2-4 short options when there are clear choices. Not for confirming what you can just do.
         - Don't use the tools for chatting or writing you can do yourself.
         - Make one call at a time and wait for its result.
         \(compact && later.contains(.skills) ? AgentContext.memoryText : AgentContext.text)
         """
     }
+
+    /// nanocode's ask_user: the reply waits for your answer (in its chat, or the Inbox).
+    static let askUserSchema = """
+    {"type": "function", "function": {"name": "ask_user", "description": "Ask the user a question and wait for the answer. Use only when you can't go on without their choice.", "parameters": {"type": "object", "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "description": "2-4 short choices, if there are clear ones"}}, "required": ["question"]}}}
+    """
 
     /// Asked for research: words that mean the user wants pages read, not just a search.
     static func wantsResearch(_ question: String) -> Bool {
@@ -199,7 +205,7 @@ enum AgentTools {
                 ? (guessed.isEmpty
                     ? "That tool call wasn't valid JSON. Use exactly: <tool_call>{\"name\": \"web_search\", \"arguments\": {\"query\": \"…\"}}</tool_call>"
                     : "Your \(guessed) call wasn't valid JSON, so it didn't run. Call it again as one JSON object: {\"name\": \"\(guessed)\", \"arguments\": {…}}. Inside a string, write each line break as \\n and each \" as \\\", and nothing outside the object.")
-                : "There is no tool called \(call.name). The tools are " + ((enabled ? ["web_search", "read_page"] : []) + ToolGroup.enabled.flatMap(\.tools) + (Mail.config != nil ? MailTools.names.sorted() : [])).joined(separator: ", ") + ".")
+                : "There is no tool called \(call.name). The tools are " + ((enabled ? ["web_search", "read_page"] : []) + ToolGroup.enabled.flatMap(\.tools) + ["ask_user"] + (Mail.config != nil ? MailTools.names.sorted() : [])).joined(separator: ", ") + ".")
         }
     }
 
@@ -231,6 +237,15 @@ enum AgentTools {
             case "timer": r = try await Timers.timer(a)
             case "schedule": r = try await Timers.schedule(a)
             case "skill", "save_skill": r = try Skills.run(call.name, a)
+            case "ask_user":
+                let q = (a["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !q.isEmpty else { return failed("Give the question to ask.") }
+                let options = (a["options"] as? [String]) ?? (a["options"] as? [Any])?.map { "\($0)" } ?? []
+                if let answer = await LocalQuestions.shared.ask(q, options: Array(options.prefix(6)), chat: "") {
+                    r = (answer, "The user answered: " + answer)
+                } else {
+                    r = ("Declined", "The user declined to answer. Go on with your best judgement, and say what you assumed.")
+                }
             default: return nil
             }
             return Outcome(summary: r.0, detail: r.1, response: r.1, source: nil)
@@ -270,6 +285,7 @@ enum AgentTools {
         case "timer": return ("bell", "Timer", (call.arguments["text"] as? String) ?? (call.arguments["minutes"].map { "\($0) min" } ?? (call.arguments["action"] as? String ?? "")))
         case "schedule": return ("clock", "Schedule", (call.arguments["task"] as? String) ?? (call.arguments["action"] as? String ?? ""))
         case "skill": return ("puzzle", "Skill", call.arguments["name"] as? String ?? "")
+        case "ask_user": return ("help", "Ask you", call.arguments["question"] as? String ?? "")
         case "more_tools": return ("tools", "Load tools", ((call.arguments["names"] as? [String]) ?? []).joined(separator: ", "))
         case "save_skill": return ("puzzle", "Save skill", call.arguments["name"] as? String ?? "")
         case "email_list": return ("mail", "Email", (call.arguments["folder"] as? String) ?? "inbox")
