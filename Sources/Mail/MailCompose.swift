@@ -58,9 +58,7 @@ struct MailComposeWindow: View {
                 }
             }
             .padding(12)
-            .background { PanelBackground(fill: p.bg, radius: 10) }
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.border.color))
-            .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
+            .glassPanel(fill: p.bg)
             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 8)
             .scaleEffect(shown ? 1 : 0.97).opacity(shown ? 1 : 0)
         }

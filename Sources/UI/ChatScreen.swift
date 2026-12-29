@@ -35,6 +35,9 @@ struct ChatScreen: View {
     @State private var readingDocument = false
     @State private var notes = NotesHost()
     @State private var sideOpen = false
+    /// iOS 26's glass look (Settings → Look).
+    @AppStorage(GlassLook.key) private var glassPref = true
+    private var glassOn: Bool { GlassLook.available && glassPref }
     @State private var modelMenu = false
     @State private var devActed = false
     @State private var inbox = AgentInbox.shared
@@ -398,9 +401,22 @@ struct ChatScreen: View {
     }
 
     /// The chat: the top bar, the messages (or the welcome), the status line and the composer.
-    private var chatColumn: some View {
-        VStack(spacing: 0) {
-            topBar
+    @ViewBuilder private var chatColumn: some View {
+        if #available(iOS 26, *), glassOn {
+            // iOS 26's look: the chat scrolls on under the glass top bar and message box
+            chatArea
+                .safeAreaBar(edge: .top, spacing: 0) { topBar.padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 4) }
+                .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar }
+        } else {
+            VStack(spacing: 0) {
+                topBar
+                chatArea
+                bottomBar
+            }
+        }
+    }
+
+    private var chatArea: some View {
             GeometryReader { geo in
                 // .msg.user/.msg.ai: max-width min(92%, --b-max) of #chat (main's 16 on each side, 12 more on the right)
                 let maxW = (geo.size.width - 44) * min(0.92, theme.bubbles.max / 100)
@@ -413,6 +429,10 @@ struct ChatScreen: View {
                         .environment(\.openAttachment) { url in MediaGallery.show(galleryItems, at: url) }
                 }
             }
+    }
+
+    @ViewBuilder private var bottomBar: some View {
+        VStack(spacing: 0) {
             if let peek = chat.peek {
                 PeekBar(chat: chat, saved: peek).padding(.horizontal, 16)
                     .overlay(alignment: .topTrailing) { downButton.padding(.trailing, 16) }
@@ -436,8 +456,7 @@ struct ChatScreen: View {
         return Button { downTick += 1 } label: {
             Icon("down", size: 12, color: p.fg.color, strokeWidth: 2.5)
                 .frame(width: 36, height: 36)
-                .background(p.panel.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.border.color))
+                .glassButtonFace(p.panel, border: p.border, radius: 10, strength: 0.5)
                 .overlay { if chat.phase == .generating { DownSpinner(color: p.red.color) } }
                 .shadow(color: .black.opacity(0.3), radius: 7, y: 4)
                 .contentShape(Rectangle())
@@ -464,6 +483,7 @@ struct ChatScreen: View {
                 // ☰: the sidebar (the chats, Notes, Settings…), as nanocode's
                 Button { setSide(true) } label: {
                     Icon("menu", size: 18, color: p.hamburger.color).frame(width: 40, height: 36)
+                        .glassBarItem()
                         .overlay(alignment: .topTrailing) { if notes.notes.fired { FiredDot().offset(x: -6, y: 7) } }
                 }
                 .buttonStyle(.plain)
@@ -485,7 +505,7 @@ struct ChatScreen: View {
                     .transition(.opacity)
                 }
                 Spacer()
-                Button { chat.newChat(); input = "" } label: { Icon("plus", size: 18, color: p.hamburger.color).frame(width: 40, height: 36) }
+                Button { chat.newChat(); input = "" } label: { Icon("plus", size: 18, color: p.hamburger.color).frame(width: 40, height: 36).glassBarItem() }
                     .buttonStyle(.plain)
                     .opacity(chat.messages.isEmpty ? 0 : 1)
                     .disabled(chat.phase != .ready || chat.messages.isEmpty)
@@ -497,6 +517,7 @@ struct ChatScreen: View {
                         Icon("down", size: 12, color: p.fg.alpha(0.7).color, strokeWidth: 2.5).frame(width: 18, height: 22)
                     }
                     .font(theme.rem(0.75)).foregroundStyle(p.fg.alpha(0.7).color)
+                    .glassBarItem(capsule: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
                 }
@@ -1250,7 +1271,7 @@ struct LocalComposer: View {
                     if canSteer {
                         Button { send() } label: {
                             Icon("up", size: 16, color: .white, strokeWidth: 2.5).frame(width: 32, height: 32)
-                                .background(p.sendBtn.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .glassButtonFace(p.sendBtn)
                         }
                         .buttonStyle(PressScale())
                         .accessibilityLabel("Send into this reply")
@@ -1264,7 +1285,7 @@ struct LocalComposer: View {
                     }
                     Button { if chat.stop() { voice.stopSpeaking() } } label: {
                         Icon("stop", size: 12, color: p.fg.color).frame(width: 32, height: 32)
-                            .box(p.sendBtn.mix(p.panel, 0.3).color, border: p.border.color, radius: 8)
+                            .glassButtonFace(p.sendBtn.mix(p.panel, 0.3), border: p.border, strength: 0.6)
                     }
                     .buttonStyle(.plain)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
@@ -1278,8 +1299,7 @@ struct LocalComposer: View {
                         Icon("up", size: 16, color: .white, strokeWidth: 2.5)
                             .offset(y: launch ? -26 : 0).opacity(launch ? 0 : 1)
                             .frame(width: 32, height: 32)
-                            .background(p.sendBtn.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .glassButtonFace(p.sendBtn)
                     }
                     .buttonStyle(PressScale())
                     .opacity(canSend || listening ? 1 : 0.55)
@@ -1290,11 +1310,7 @@ struct LocalComposer: View {
             .animation(.spring(response: 0.3, dampingFraction: 0.6), value: chat.phase == .generating)
         }
         .padding(.vertical, 10).padding(.horizontal, 12)
-        .background(p.inputBg.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder((listening ? p.red.alpha(0.6) : focused ? p.red.mix(p.inputBorder, 0.45) : p.inputBorder).color)
-        }
+        .modifier(GlassComposer(border: listening ? p.red.alpha(0.6) : focused ? p.red.mix(p.inputBorder, 0.45) : p.inputBorder, listening: listening))
         .padding(.bottom, 6)
     }
 

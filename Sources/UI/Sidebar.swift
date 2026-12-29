@@ -66,7 +66,7 @@ struct LocalSidebar: View {
             footer
         }
         .frame(maxHeight: .infinity)
-        .background { Rectangle().fill(p.sidebarBg.color).ignoresSafeArea() }
+        .modifier(GlassSidebar())
         .overlay(alignment: .trailing) { Rectangle().fill(p.fg.alpha(0.11).color).frame(width: 1).ignoresSafeArea() }
         .sheet(item: Binding(get: { share.map(ShareItem.init) }, set: { share = $0?.url })) { ShareSheet(items: [$0.url]) }
         // the servers' chats and the questions waiting, looked at again each time the sidebar opens

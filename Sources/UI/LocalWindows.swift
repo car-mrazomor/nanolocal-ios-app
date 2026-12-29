@@ -88,9 +88,7 @@ struct LocalWindowHost<Content: View>: View {
             }
             .padding(10)
             .frame(maxWidth: 760)
-            .background { PanelBackground(fill: p.bg, radius: 10) }
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.border.color))
-            .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
+            .glassPanel(fill: p.bg)
             .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 10)
             .scaleEffect(shown ? 1 : 0.97).opacity(shown ? 1 : 0)
         }
@@ -106,6 +104,7 @@ struct LocalSettings: View {
     @AppStorage(ToolLook.key) private var toolLook = "nanocode"
     @AppStorage(LocalTheme.randomKey) private var randomTheme = false
     @AppStorage(LocalPattern.autoKey) private var autoPattern = false
+    @AppStorage(GlassLook.key) private var glassLook = true
     @AppStorage(ThemeShuffle.autoKey) private var autoTheme = false
     @AppStorage(ThemeShuffle.everyKey) private var themeEvery = ThemeShuffle.defaultEvery
     @AppStorage(ThemeShuffle.poolKey) private var themePool = ""
@@ -169,6 +168,10 @@ struct LocalSettings: View {
                             .disabled(LocalPattern.isDefault(theme)).opacity(LocalPattern.isDefault(theme) ? 0.5 : 1)
                     }
                     .padding(.top, 4)
+                    if GlassLook.available {
+                        toggle("Liquid Glass", "iOS's glass on the bars, buttons, windows and sidebar, in your theme's colours. Off: the classic look.", $glassLook)
+                            .padding(.top, 6)
+                    }
                     toggle("Change pattern automatically", "A new pattern at random every \(patternEvery == 1 ? "minute" : "\(patternEvery) minutes") while the app is open.",
                            $autoPattern)
                         .padding(.top, 6)

@@ -519,9 +519,7 @@ struct ModelMenu: View {
                     .padding(.bottom, 4)
             }
             .frame(width: min(UIScreen.main.bounds.width - 32, 340))
-            .background { PanelBackground(radius: 12) }
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(p.border.color))
-            .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+            .glassPanel(radius: 12)
             .padding(.top, 44)
             .scaleEffect(shown ? 1 : 0.96, anchor: .top).opacity(shown ? 1 : 0)
         }

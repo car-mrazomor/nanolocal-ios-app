@@ -34,9 +34,7 @@ struct WinChrome<Tools: View, Content: View>: View {
             }
             .padding(10)
             .frame(maxWidth: maxWidth)
-            .background { PanelBackground(fill: fill ?? p.bg, radius: 10) }
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.border.color))
-            .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
+            .glassPanel(fill: fill ?? p.bg)
             .padding(.horizontal, 8).padding(.vertical, 12)
             .scaleEffect(shown ? 1 : 0.97).opacity(shown ? 1 : 0)
         }
