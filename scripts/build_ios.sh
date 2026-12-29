@@ -26,7 +26,7 @@ rm -rf "$app"
 ditto "$out/dd/Build/Products/Release-iphoneos/NanocodeLocal.app" "$app"
 
 if [ -z "$profile" ]; then
-  for p in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"/*.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles"/*.mobileprovision(N); do
+  for p in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"/*.mobileprovision(N) "$HOME/Library/MobileDevice/Provisioning Profiles"/*.mobileprovision(N); do
     security cms -D -i "$p" > "$out/profile.plist" 2>/dev/null || continue
     id=$(/usr/libexec/PlistBuddy -c 'Print Entitlements:application-identifier' "$out/profile.plist" || true)
     plat=$(/usr/libexec/PlistBuddy -c 'Print Platform:0' "$out/profile.plist" 2>/dev/null || true)
