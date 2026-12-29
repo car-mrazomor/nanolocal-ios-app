@@ -3,7 +3,7 @@ import Foundation
 /// The model's tools by group, each with a switch in Settings → Agent → Tools (all on at first). Every tool's description
 /// goes into the model's prompt, so what's switched off leaves it more room.
 enum ToolGroup: String, CaseIterable, Identifiable {
-    case notes, files, memory, map, calculate, calendar, reminders, contacts, timer, schedule, clipboard, skills
+    case notes, files, memory, map, calculate, calendar, reminders, contacts, timer, schedule, clipboard, skills, studio
 
     var id: String { rawValue }
 
@@ -21,6 +21,7 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .schedule: return "Scheduled tasks"
         case .clipboard: return "Clipboard"
         case .skills: return "Skills"
+        case .studio: return "Documents, boards, widgets & apps"
         }
     }
 
@@ -38,6 +39,7 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .schedule: return "Tasks for later: at the time you get a notification, and opening it runs the task."
         case .clipboard: return "Reads what you copied, or copies text for you."
         case .skills: return "Instructions for kinds of tasks (trip planning, a CV…): built in, saved by the model, or yours."
+        case .studio: return "Writes documents and draws boards with you, shows live widgets in the chat, builds apps for your Home screen."
         }
     }
 
@@ -56,6 +58,7 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .schedule: return ["schedule"]
         case .clipboard: return ["clipboard"]
         case .skills: return ["skill", "save_skill"]
+        case .studio: return ["document", "canvas", "widget", "app"]
         }
     }
 
@@ -75,6 +78,7 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .timer: return "timer (timers, reminder notifications)"
         case .schedule: return "schedule (tasks to run later or regularly)"
         case .clipboard: return "clipboard"
+        case .studio: return "document, canvas, widget, app (documents, whiteboards, live pages in the chat, Home screen apps)"
         case .skills: return "skill, save_skill (instructions for trips, CVs, daily briefs, meal plans, email triage, studying, and saved ones)"
         default: return rawValue
         }
@@ -106,6 +110,7 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .schedule: return Timers.scheduleSchema
         case .clipboard: return PersonalTools.clipboardSchema
         case .skills: return Skills.schemas
+        case .studio: return StudioTools.schemas
         }
     }
 
@@ -124,6 +129,7 @@ enum ToolGroup: String, CaseIterable, Identifiable {
         case .schedule: return ""
         case .clipboard: return ""
         case .skills: return Skills.rules
+        case .studio: return StudioTools.rules
         }
     }
 }

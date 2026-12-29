@@ -42,6 +42,9 @@ struct LocalSidebar: View {
                         .overlay(alignment: .topTrailing) { if notes.notes.fired { FiredDot().padding(.top, 8).padding(.trailing, 10) } }
                     nav("Email", "mail") { MailHost.shared.openPane(); close() }
                     nav("Files", "folder") { window = .files; close() }
+                    nav("Documents", "note") { window = .documents; close() }
+                    nav("Canvas", "palette") { window = .canvas; close() }
+                    nav("Home", "grid") { window = .home; close() }
                     // the model's questions waiting for you, here and on servers (as the page's Inbox)
                     nav("Inbox", "inbox") { window = .inbox; close() }
                         .overlay(alignment: .trailing) {

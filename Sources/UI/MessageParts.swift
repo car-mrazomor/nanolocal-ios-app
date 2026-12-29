@@ -304,7 +304,7 @@ struct NodeDot: View {
     }
 }
 
-private let localToolIcons = ["ask_user": "help", "web_search": "globe", "read_page": "globe", "notes": "note", "read": "file", "write": "file", "edit": "pencil", "remember": "brain", "map": "globe", "calculate": "term", "calendar": "clock", "reminders": "checklist", "contacts": "notebook", "clipboard": "copy", "timer": "bell", "schedule": "clock", "skill": "puzzle", "save_skill": "puzzle", "email_list": "mail", "email_search": "mail", "email_read": "mail", "email_folders": "mail", "email_draft": "mail", "email_send": "send", "email_tag": "mail"]
+private let localToolIcons = ["document": "note", "canvas": "palette", "widget": "grid", "app": "box", "ask_user": "help", "web_search": "globe", "read_page": "globe", "notes": "note", "read": "file", "write": "file", "edit": "pencil", "remember": "brain", "map": "globe", "calculate": "term", "calendar": "clock", "reminders": "checklist", "contacts": "notebook", "clipboard": "copy", "timer": "bell", "schedule": "clock", "skill": "puzzle", "save_skill": "puzzle", "email_list": "mail", "email_search": "mail", "email_read": "mail", "email_folders": "mail", "email_draft": "mail", "email_send": "send", "email_tag": "mail"]
 
 /// .node: ✓ (or the spinning ring), the tool's icon, its NAME, what it was given, running/done/failed, the time while
 /// it runs, ▸; tapped: the arguments, and the Output (closed until tapped).

@@ -13,6 +13,7 @@ struct ChatScreen: View {
     @ObservedObject var downloads = ModelDownloadCenter.shared
     @ObservedObject var ggufDownloads = GGUFDownloads.shared
     @ObservedObject var connections = Connections.shared
+    @ObservedObject var studioNav = StudioNav.shared
     @State private var input = ""
     @State private var window: LocalWindow?
     @State private var menu: MenuRequest?
@@ -95,6 +96,9 @@ struct ChatScreen: View {
                     case .skills: SkillsWindow()
                     case .scheduled: ScheduledWindow()
                     case .servers: ServersWindow(chat: chat, close: { withAnimation(.easeOut(duration: 0.2)) { window = nil } })
+                    case .documents: DocumentsWindow(side: StudioSide.of(chat))
+                    case .canvas: CanvasWindow(side: StudioSide.of(chat))
+                    case .home: HomeWindow(side: StudioSide.of(chat))
                     case .inbox: InboxWindow(chat: chat, close: { withAnimation(.easeOut(duration: 0.2)) { window = nil } })
                     case .settings:
                         LocalSettings(chat: chat, voice: voice, open: { next in
@@ -200,6 +204,19 @@ struct ChatScreen: View {
         }
         .onChange(of: downloads.changes) { _, _ in modelsChanged() }
         // a link to add or join a server: the Servers window, filled in
+        // a card in the chat opens its document, board or app; a page's nanocode.ask fills the box
+        .onChange(of: studioNav.target) { _, t in
+            guard let t else { return }
+            let to: LocalWindow
+            switch t { case .doc: to = .documents; case .board: to = .canvas; case .app, .home: to = .home }
+            if window != to { withAnimation(.easeOut(duration: 0.2)) { window = to } }
+        }
+        .onChange(of: studioNav.ask) { _, t in
+            guard let t, !t.isEmpty else { return }
+            studioNav.ask = nil
+            input = t
+            focused = true
+        }
         .onChange(of: connections.draft) { _, d in if d != nil { withAnimation(.easeOut(duration: 0.2)) { window = .servers } } }
         .onChange(of: ggufDownloads.changes) { _, _ in
             chat.refreshModels()
@@ -233,6 +250,10 @@ struct ChatScreen: View {
             case "cookbook": showCookbook = true
             case "servers": window = .servers
             case "inbox": window = .inbox
+            case "documents": window = .documents
+            case "canvas": window = .canvas
+            case "home": window = .home
+            case "studio": StudioNav.devSample()
             case "server":
                 // a chat on the first server (NANOCODE_DEV_SEND then goes there, as for the phone's model)
                 if let s = Connections.shared.servers.first {
@@ -569,6 +590,7 @@ struct ChatScreen: View {
                     FileStepExtras(steps: steps, maxWidth: maxW)
                     ActionStepExtras(steps: steps, maxWidth: maxW)
                     MailStepExtras(steps: steps, maxWidth: maxW)
+                    StudioStepExtras(chat: chat, steps: steps, maxWidth: maxW)
                 case .message(let msg):
                     MessageRow(id: msg.id, role: msg.role, text: msg.text, sources: msg.sources,
                                images: msg.images, files: msg.files, time: msg.time,

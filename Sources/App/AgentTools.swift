@@ -237,6 +237,7 @@ enum AgentTools {
             case "timer": r = try await Timers.timer(a)
             case "schedule": r = try await Timers.schedule(a)
             case "skill", "save_skill": r = try Skills.run(call.name, a)
+            case "document", "canvas", "widget", "app": r = try await MainActor.run { try StudioTools.run(call.name, a) }
             case "ask_user":
                 let q = (a["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !q.isEmpty else { return failed("Give the question to ask.") }
@@ -253,6 +254,8 @@ enum AgentTools {
             return failed(e.message)
         } catch let e as Timers.Failure {
             return failed(e.message)
+        } catch let e as AgentFiles.Failure {
+            return failed(e.message)
         } catch {
             return failed(error.localizedDescription)
         }
@@ -264,6 +267,7 @@ enum AgentTools {
 
     /// The step's title in the chat: "Searched the web" and what for.
     static func label(_ call: Call) -> (icon: String, title: String, subject: String) {
+        if let l = StudioTools.label(call) { return l }
         switch call.name {
         case "web_search": return ("search", "Search", call.query)
         case "read_page": return ("globe", "Read", URL(string: call.url)?.host?.replacingOccurrences(of: "www.", with: "") ?? call.url)
