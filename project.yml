@@ -73,10 +73,10 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: Resources/TensorFold-Bridging-Header.h
         HEADER_SEARCH_PATHS: $(SRCROOT)/vendor/ios
         LIBRARY_SEARCH_PATHS: $(SRCROOT)/vendor/ios
-        # the cicada on midnight; the others are alternate icons (Settings → App icon), only these
+        # the cicada on midnight; the others (more cicadas, and the scarab in each theme's colours) are alternate icons (Settings → App icon), only these
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-nanolocal
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: NO
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "Icon-arcade Icon-basic-light Icon-basic-dark Icon-blueprint Icon-claude Icon-cute Icon-cyberpunk Icon-dark Icon-eclipse Icon-forest Icon-gpt Icon-light Icon-midnight Icon-monolith Icon-ocean Icon-organs Icon-porcelain Icon-retrowave Icon-terminal Icon-ume Icon-yoyo"
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "Icon-arcade Icon-basic-light Icon-basic-dark Icon-blueprint Icon-claude Icon-cute Icon-cyberpunk Icon-dark Icon-eclipse Icon-forest Icon-gpt Icon-light Icon-midnight Icon-monolith Icon-ocean Icon-organs Icon-porcelain Icon-retrowave Icon-terminal Icon-ume Icon-yoyo Icon-scarab Icon-scarab-arcade Icon-scarab-blueprint Icon-scarab-claude Icon-scarab-cute Icon-scarab-cyberpunk Icon-scarab-dark Icon-scarab-eclipse Icon-scarab-forest Icon-scarab-gpt Icon-scarab-light Icon-scarab-midnight Icon-scarab-monolith Icon-scarab-ocean Icon-scarab-organs Icon-scarab-porcelain Icon-scarab-retrowave Icon-scarab-terminal Icon-scarab-ume Icon-scarab-yoyo"
         OTHER_LDFLAGS:
           - -ltfqwen4
           - -framework

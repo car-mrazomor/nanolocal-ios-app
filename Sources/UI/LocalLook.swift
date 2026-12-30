@@ -40,16 +40,25 @@ enum LocalLook {
         "cute", "eclipse", "porcelain", "arcade", "blueprint", "monolith", "yoyo",
     ].map { ($0, $0) } + [("basic-dark", "mono dark"), ("basic-light", "mono light")]
 
+    /// The scarab: as drawn, then in each theme's colours.
+    static let scarabs: [(id: String, label: String)] = [("scarab", "original")] + [
+        "midnight", "dark", "light", "cyberpunk", "retrowave", "forest", "ocean", "ume", "terminal", "organs", "gpt", "claude",
+        "cute", "eclipse", "porcelain", "arcade", "blueprint", "monolith", "yoyo",
+    ].map { ("scarab-" + $0, $0) }
+
     /// The icon in use (no alternate icon: the main one, the cicada on midnight).
     static var currentIcon: String {
         guard let n = UIApplication.shared.alternateIconName, n.hasPrefix("Icon-") else { return "midnight" }
         return String(n.dropFirst(5))
     }
 
-    static func label(_ id: String) -> String { icons.first { $0.id == id }?.label ?? id }
+    static func label(_ id: String) -> String {
+        if let s = scarabs.first(where: { $0.id == id }) { return s.id == "scarab" ? "scarab" : "scarab " + s.label }
+        return icons.first { $0.id == id }?.label ?? id
+    }
 }
 
-/// The app icon window: every cicada icon; tap one to use it.
+/// The app icon window: every cicada icon, then the scarabs; tap one to use it.
 struct LocalIconPicker: View {
     @Environment(ThemeStore.self) private var theme
     @State private var current = LocalLook.currentIcon
@@ -57,8 +66,19 @@ struct LocalIconPicker: View {
     var body: some View {
         let p = theme.palette
         VStack(alignment: .leading, spacing: 12) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 58, maximum: 72), spacing: 10)], spacing: 12) {
-                ForEach(LocalLook.icons, id: \.id) { icon in
+            grid(LocalLook.icons)
+            Text("Scarab").font(theme.font(11, .semibold)).foregroundStyle(p.fg.alpha(0.55).color).padding(.top, 6)
+            grid(LocalLook.scarabs)
+            if !UIApplication.shared.supportsAlternateIcons {
+                Text("This device can't change the app icon.").font(theme.font(11)).foregroundStyle(p.colorWarning.color)
+            }
+        }
+    }
+
+    private func grid(_ icons: [(id: String, label: String)]) -> some View {
+        let p = theme.palette
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 58, maximum: 72), spacing: 10)], spacing: 12) {
+                ForEach(icons, id: \.id) { icon in
                     let on = icon.id == current
                     Button { set(icon.id) } label: {
                         VStack(spacing: 5) {
@@ -80,10 +100,6 @@ struct LocalIconPicker: View {
                     .buttonStyle(.plain)
                 }
             }
-            if !UIApplication.shared.supportsAlternateIcons {
-                Text("This device can't change the app icon.").font(theme.font(11)).foregroundStyle(p.colorWarning.color)
-            }
-        }
     }
 
     private func set(_ id: String) {
